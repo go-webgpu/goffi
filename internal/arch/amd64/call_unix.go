@@ -1,4 +1,4 @@
-//go:build amd64 && (linux || darwin || freebsd)
+//go:build amd64 && (linux || darwin || freebsd || netbsd)
 
 // Unix implementation using System V AMD64 ABI (Linux, macOS, FreeBSD, etc.)
 // The argument layout is layout_sysv.go; this file places the values.
