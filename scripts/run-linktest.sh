@@ -53,8 +53,8 @@ go env GOOS GOARCH CC
 
 step "cgo=1 default link" env CGO_ENABLED=1 go run .
 step "cgo=1 -linkmode=external" env CGO_ENABLED=1 go run -ldflags=-linkmode=external .
-step "cgo=1 -buildmode=c-shared" env CGO_ENABLED=1 go build -buildmode=c-shared -o "$out/liblinktest.so" ./clib
-step "cgo=1 -buildmode=c-archive" env CGO_ENABLED=1 go build -buildmode=c-archive -o "$out/liblinktest.a" ./clib
+step "cgo=1 -buildmode=c-shared" env CGO_ENABLED=1 go build -buildvcs=false -buildmode=c-shared -o "$out/liblinktest.so" ./clib
+step "cgo=1 -buildmode=c-archive" env CGO_ENABLED=1 go build -buildvcs=false -buildmode=c-archive -o "$out/liblinktest.a" ./clib
 step "cgo=0 -tags nofakecgo (#22)" env CGO_ENABLED=0 go run -tags nofakecgo $nocgo_gcflags .
 
 if [ -n "$failed" ]; then
