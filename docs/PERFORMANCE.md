@@ -40,7 +40,8 @@ B/op and allocs/op from 2026-10-18 (Go 1.27.2 on Windows amd64 and Go 1.27.1 on 
 - **Typical overhead**: ~100-115 ns (with arguments)
 - **Overhead ratio**: ~400-500x vs direct Go call
 - **Allocations**: goffi's call path allocates nothing in steady state. `syscallArgs` is heap-allocated via `sync.Pool` for callback safety (goroutine stack may move during C→Go callbacks); pool reuse removes per-call allocations after warmup.
-- **The `avalue` slice escapes** (its pointers are handed to C), so `[]unsafe.Pointer{unsafe.Pointer(&x)}` written inside the call expression allocates on every call — 8 B per argument, as the two benchmarks above do. Build the slice once and reuse it for 0 allocs/op.
+- **The `avalue` slice** on Windows and arm64 escapes (its pointers are handed to C), so `[]unsafe.Pointer{unsafe.Pointer(&x)}` written inside the call expression allocates on every call — 8 B per argument, as the two benchmarks above do there. Build the slice once and reuse it for 0 allocs/op. On System V amd64 (Linux, macOS, FreeBSD) ffi calls the amd64 implementation directly and only the values escape, so the slice literal stays on the stack: 0 allocs/op either way.
+- **Linux amd64 (i7-12700, Go 1.27.0, pinned):** `abs` 45 ns, `strlen` 45 ns, four arguments 57 ns, all 0 allocs/op; a C→Go callback 165–175 ns with 2 allocs (the `reflect.Value.Call` result). `getpid` measures about 116 ns because glibc no longer caches the PID, so it is a real system call (a pure-Go `syscall.Getpid` costs about 63 ns on the same machine).
 - **errno capture**: +3-5 ns per call (always-on since v0.6.0). `CALL __errno_location` + `MOVL (AX), EAX` in assembly — captures errno before thread migration can lose it.
 
 ### 2. One-Time Costs
@@ -161,7 +162,8 @@ func init() {
 }
 
 // Now each call is just ~100ns overhead. Reusing the avalue slice keeps it at
-// 0 allocs/op (a slice literal per call escapes and allocates).
+// 0 allocs/op on Windows and arm64 (a slice literal per call escapes and
+// allocates there; on System V amd64 it does not).
 // Not safe for concurrent use as written: give each goroutine its own arg/avalue.
 var (
     arg    int32

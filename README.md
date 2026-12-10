@@ -294,7 +294,9 @@ _, _ = ffi.CallFunction(&cif, fn, unsafe.Pointer(&ret),
 
 `syscallArgs` is heap-allocated via `sync.Pool` for callback safety (goroutine stack may move during C→Go callbacks). Pool reuse gives 0 allocs/op in steady state.
 
-The `avalue` slice escapes to the heap (its pointers are handed to C), so a slice literal built on every call — `[]unsafe.Pointer{unsafe.Pointer(&x)}` — costs one allocation per call (8 B per argument). Build the slice once and reuse it to keep calls at 0 allocs/op.
+On Windows and arm64 the `avalue` slice escapes to the heap (its pointers are handed to C), so a slice literal built on every call — `[]unsafe.Pointer{unsafe.Pointer(&x)}` — costs one allocation per call (8 B per argument); build the slice once and reuse it to keep calls at 0 allocs/op. On System V amd64 (Linux, macOS, FreeBSD) only the values escape and a slice literal does not allocate.
+
+On Linux amd64 (i7-12700) a call with arguments costs about 45–57 ns and a C→Go callback about 170 ns; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 At 60 FPS with ~50 FFI calls per frame, overhead is **5 µs per frame** — 0.03% of the 16.6 ms budget. Unmeasurable in profiling.
 
@@ -386,7 +388,7 @@ if err != nil {
 | C compiler required | No | No | Yes |
 | API style | libffi-like (prepare once, call many) | reflect-based (RegisterFunc) | Native |
 | Per-call allocations | Zero (CIF reusable) | reflect + sync.Pool per call | Zero |
-| Struct pass/return | Full (RAX+RDX, sret) | Partial (no Windows structs) | Full |
+| Struct pass/return | Full (RAX+RDX, sret) | Tier 1 targets (Linux, macOS, Windows, Android, iOS × amd64/arm64), not in callbacks | Full |
 | Callback struct args | ≤8B, 9-16B, >16B (AMD64) | Not supported (panic) | Full |
 | Callback float args/returns | XMM0 / D0 (Unix amd64, arm64; Windows callbacks are `uintptr`-only) | Args yes, returns not supported (panic) | Full |
 | ARM64 HFA detection | Recursive (nested structs) | Partial (bug in nested path) | Full |

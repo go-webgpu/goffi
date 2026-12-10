@@ -54,8 +54,9 @@
 // Hand-written assembly for System V AMD64 and AAPCS64; Windows AMD64 calls
 // go through syscall.SyscallN. Overhead: 88-114 ns/op with errno capture.
 // sync.Pool for callback stack-move safety: the call path allocates nothing in
-// steady state. The avalue slice escapes, so reuse it instead of building a
-// slice literal on every call.
+// steady state. On System V amd64 (Linux, macOS, FreeBSD) only the values in
+// avalue escape, so a slice literal per call does not allocate; on Windows and
+// arm64 the slice itself escapes, so reuse it there to avoid one allocation.
 //
 // # Safety
 //
