@@ -17,6 +17,10 @@ import (
 	"github.com/go-webgpu/goffi/types"
 )
 
+// maxByRefBytes bounds the copy of a by-reference composite argument; it
+// matches the type-size limit of ffi.PrepareCallInterface.
+const maxByRefBytes = 1 << 30
+
 // maxStackArgs is the number of 8-byte stack words the call trampoline copies.
 const maxStackArgs = 7
 
@@ -70,6 +74,12 @@ func (i *Implementation) Execute(
 			// A composite larger than 16 bytes is passed as a pointer to a
 			// copy owned by the caller, so the callee may modify it without
 			// touching the Go value. The copy is pinned for the call.
+			// PrepareCallInterface caps sizes at 1 GiB; a CallInterface
+			// filled in by hand skips that check, and make would panic.
+			if t.Size > maxByRefBytes {
+				return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes the arm64 call path copies",
+					t.Size, uintptr(maxByRefBytes))
+			}
 			cp := make([]byte, t.Size)
 			copy(cp, unsafe.Slice((*byte)(val), t.Size))
 			pinner.Pin(&cp[0])
