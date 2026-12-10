@@ -41,8 +41,8 @@ func TestLoadLibrary_ConstructorCallbackMovesStack(t *testing.T) {
 	soPath := filepath.Join(t.TempDir(), "libctorhook.so")
 	cmd := exec.Command(ccPath, "-shared", "-fPIC", "-O2", "-o", soPath, filepath.Join("testdata", "ctorhook.c"))
 	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("build ctorhook: %v", err)
+	if runErr := cmd.Run(); runErr != nil {
+		t.Fatalf("build ctorhook: %v", runErr)
 	}
 
 	hookVar, err := GetSymbol(structTestLib, "goffi_ctor_hook")

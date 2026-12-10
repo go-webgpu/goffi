@@ -46,15 +46,17 @@ func TestStructPacked_ArgAndReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cif types.CallInterface
-	if err := PrepareCallInterface(&cif, types.DefaultCall, types.SInt64TypeDescriptor,
-		[]*types.TypeDescriptor{types.SInt64TypeDescriptor, packedCIType, types.SInt64TypeDescriptor}); err != nil {
+	err = PrepareCallInterface(&cif, types.DefaultCall, types.SInt64TypeDescriptor,
+		[]*types.TypeDescriptor{types.SInt64TypeDescriptor, packedCIType, types.SInt64TypeDescriptor})
+	if err != nil {
 		t.Fatal(err)
 	}
 	a, b := int64(7), int64(8)
 	p := newPackedCI('x', 12345)
 	var got int64
-	if _, err := CallFunction(&cif, take, unsafe.Pointer(&got),
-		[]unsafe.Pointer{unsafe.Pointer(&a), unsafe.Pointer(&p), unsafe.Pointer(&b)}); err != nil {
+	_, err = CallFunction(&cif, take, unsafe.Pointer(&got),
+		[]unsafe.Pointer{unsafe.Pointer(&a), unsafe.Pointer(&p), unsafe.Pointer(&b)})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got != 12345 {

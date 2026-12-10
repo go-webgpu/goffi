@@ -28,7 +28,7 @@ func panicMessage(f func()) (msg string) {
 // A callback must not hand C a typed Go pointer: C keeps it, the GC does not
 // know, and the object can be freed and reused (use-after-free).
 func TestNewCallback_RejectsGoPointerReturn(t *testing.T) {
-	type obj struct{ v int64 }
+	type obj [8]byte
 	msg := panicMessage(func() { NewCallback(func() *obj { return &obj{} }) })
 	if !strings.Contains(msg, "cannot return a Go pointer") {
 		t.Fatalf("NewCallback(func() *obj) panic = %q, want a Go-pointer rejection", msg)

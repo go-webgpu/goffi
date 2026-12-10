@@ -36,9 +36,9 @@ func TestCallback_BoolReadsLowByteOnly(t *testing.T) {
 		gotB = bool(b)
 		return 1
 	})
-	cbp := unsafe.Pointer(cb)
 	var r int64
-	if _, err := CallFunction(&cif, callIt, unsafe.Pointer(&r), []unsafe.Pointer{unsafe.Pointer(&cbp)}); err != nil {
+	// avalue holds a pointer to the argument: cb is the trampoline address.
+	if _, err := CallFunction(&cif, callIt, unsafe.Pointer(&r), []unsafe.Pointer{unsafe.Pointer(&cb)}); err != nil {
 		t.Fatal(err)
 	}
 	if r != 1 || gotA || !gotB || !bool(gotNamed) {
