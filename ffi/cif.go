@@ -156,6 +156,21 @@ func callInterfaceForCall(cif *types.CallInterface) (*types.CallInterface, error
 // checkStackSlots is the generic argument-count check: it counts the
 // registers each argument needs and the 8-byte stack slots that overflow.
 func checkStackSlots(cif *types.CallInterface) error {
+	if cif.Convention == types.WindowsCallingConvention || cif.Convention == types.GnuWindowsCallingConvention {
+		// Win64 gives every argument exactly one slot (a struct that is not
+		// 1, 2, 4 or 8 bytes goes by reference), whatever its class, and a
+		// struct result through a hidden pointer takes one more. Counting
+		// registers by class, as below, got this wrong both ways.
+		slots := len(cif.ArgTypes)
+		if cif.Flags&types.ReturnViaPointer != 0 {
+			slots++
+		}
+		if limit := maxGPRegisters(cif.Convention) + maxStackSlots(cif.Convention); slots > limit {
+			return fmt.Errorf("%w: %d argument slots, platform supports %d",
+				ErrTooManyArguments, slots, limit)
+		}
+		return nil
+	}
 	var gprCount, sseCount int
 	maxGPR, maxSSE := maxGPRegisters(cif.Convention), maxSSERegisters(cif.Convention)
 	maxStack := maxStackSlots(cif.Convention)
@@ -371,9 +386,15 @@ func maxSSERegisters(convention types.CallingConvention) int {
 
 // maxStackSlots returns the maximum number of additional stack argument slots
 // supported by the platform-specific syscall layer. Only architectures
-// without an arch.StackLayout use it: Windows amd64 (4 register slots + 9
+// without an arch.StackLayout use it: Windows amd64 (4 register slots + 38
 // stack slots, internal/arch/amd64/call_windows.go). System V amd64 and arm64
 // compute their exact stack size instead.
 func maxStackSlots(convention types.CallingConvention) int {
+	if convention == types.WindowsCallingConvention || convention == types.GnuWindowsCallingConvention {
+		// The Windows amd64 path passes every slot to syscall.SyscallN, which
+		// takes 42 arguments on Go 1.25 and 1.26: 4 in registers, 38 on the
+		// stack (internal/arch/amd64 maxWindowsSlots).
+		return 42 - 4
+	}
 	return 9
 }
