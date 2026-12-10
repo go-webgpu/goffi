@@ -45,7 +45,12 @@ func (i *Implementation) Execute(
 	if n := first + len(cif.ArgTypes); n > maxWindowsSlots {
 		return 0, fmt.Errorf("goffi: %d argument slots exceed the Windows call path limit of %d", n, maxWindowsSlots)
 	}
-	args := make([]uintptr, first+len(cif.ArgTypes))
+	// The argument slots live in a fixed stack array, as on the Unix path.
+	// A dynamic make() of five or more slots fell back to the heap and cost
+	// one allocation per call (found by wgpu's Windows benchmarks: CmdDraw
+	// 48 B, CmdBindDescriptorSets 64 B); a fixed array stays on the stack.
+	var slots [maxWindowsSlots]uintptr
+	args := slots[:first+len(cif.ArgTypes)]
 	if sret {
 		args[0] = uintptr(rvalue)
 	}
