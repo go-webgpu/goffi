@@ -28,7 +28,7 @@ func (i *Implementation) StackArgBytes(cif *types.CallInterface) (need, limit ui
 	return need, maxStackBytes, err
 }
 
-// Execute performs an AAPCS64 call: arguments are placed as layoutArgs says,
+// Execute performs an AAPCS64 call: arguments are placed as argPlacer says,
 // the result is read back by handleReturn.
 func (i *Implementation) Execute(
 	cif *types.CallInterface,
@@ -39,15 +39,6 @@ func (i *Implementation) Execute(
 ) (cerrno uintptr, err error) {
 	// ffi.CallFunctionContext has checked that avalue holds a value for every
 	// argument type.
-	locs, stackBytes, err := layoutArgs(cif, runtime.GOOS)
-	if err != nil {
-		return 0, err
-	}
-	if stackBytes > maxStackBytes {
-		return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the arm64 call path supports %d",
-			stackBytes, maxStackBytes)
-	}
-
 	var (
 		gpr       [8]uintptr
 		fpr       [8]uint64
@@ -58,8 +49,21 @@ func (i *Implementation) Execute(
 	stackMem := unsafe.Slice((*byte)(unsafe.Pointer(&stackArgs[0])), maxStackBytes)
 	gprMem := unsafe.Slice((*byte)(unsafe.Pointer(&gpr[0])), len(gpr)*8)
 
-	for idx, loc := range locs {
-		t := cif.ArgTypes[idx]
+	placer := newArgPlacer(cif, runtime.GOOS)
+	for idx, t := range cif.ArgTypes {
+		loc, err := placer.next(idx)
+		if err != nil {
+			return 0, err
+		}
+		if placer.stack.Bytes() > maxStackBytes {
+			// Report the whole call, as PrepareCallInterface does.
+			_, need, err := layoutArgs(cif, runtime.GOOS)
+			if err != nil {
+				return 0, err
+			}
+			return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the arm64 call path supports %d",
+				need, maxStackBytes)
+		}
 		val := avalue[idx]
 
 		if loc.byRef {
@@ -116,7 +120,7 @@ func (i *Implementation) Execute(
 
 	// Call via our ARM64 syscall wrapper; errnoFn is non-zero on Unix, 0 on Windows.
 	// When errnoFn is 0, the assembly skips errno capture (CBZ).
-	stackWords := int(stackBytes / 8)
+	stackWords := int(placer.stack.Bytes() / 8)
 	ret1, ret2, fret, capturedErrno := gosyscall.CallNFloatErrno(uintptr(fn), gpr, fpr, stackArgs, stackWords, r8, errnoFn)
 
 	runtime.KeepAlive(avalue)

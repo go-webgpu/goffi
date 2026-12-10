@@ -6,7 +6,10 @@
 package arm64
 
 import (
+	"reflect"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/go-webgpu/goffi/types"
 )
@@ -197,5 +200,26 @@ func TestLayoutStackOverflowIsReported(t *testing.T) {
 	}
 	if need != 64 || limit != 56 {
 		t.Errorf("StackArgBytes = (%d, %d), want (64, 56)", need, limit)
+	}
+}
+
+// A CallInterface built by hand has not been checked by PrepareCallInterface,
+// so Execute has to reject arguments that do not fit before it places them.
+func TestExecuteStackOverflowIsAnError(t *testing.T) {
+	cif := &types.CallInterface{
+		ArgTypes:   repeatTD(types.DoubleTypeDescriptor, 16),
+		ArgCount:   16,
+		ReturnType: types.VoidTypeDescriptor,
+	}
+	vals := make([]float64, 16)
+	avalue := make([]unsafe.Pointer, len(vals))
+	for i := range vals {
+		avalue[i] = unsafe.Pointer(&vals[i])
+	}
+	// captureABI would store through X0, which is 0 here: reaching it faults.
+	fn := unsafe.Pointer(reflect.ValueOf(captureABI).Pointer())
+	_, err := (&Implementation{}).Execute(cif, fn, nil, avalue, 0)
+	if err == nil || !strings.Contains(err.Error(), "need 64 bytes of stack") {
+		t.Errorf("Execute with 64 bytes of stack arguments: err = %v, want the 64-byte stack error", err)
 	}
 }
