@@ -425,6 +425,29 @@ double split_mixed_after_6i(int64_t r0, int64_t r1, int64_t r2, int64_t r3, int6
            100 * s.b + 100000 * last;
 }
 
+// Passes 0x100 in the register of a callback argument that Go declares as
+// bool: the low byte, which is all a C _Bool defines, is 0, so the callback
+// must see false. The upper bits of a _Bool register are unspecified.
+typedef int64_t (*bool_word_cb)(uint64_t, uint64_t);
+int64_t cb_call_bool_dirty(bool_word_cb f) {
+    return f(0x100, 0x101);
+}
+
+// A C string view ({pointer, length}, as WGPUStringView) handed to a Go
+// callback whose struct argument holds a Go string of the same shape.
+typedef struct { const char *data; uint64_t length; } goffi_string_view;
+typedef int64_t (*string_view_cb)(goffi_string_view);
+int64_t cb_call_string_view(string_view_cb f) {
+    goffi_string_view v = { "hello", 5 };
+    return f(v);
+}
+
+// Passes p to a callback whose argument is a named unsafe.Pointer type.
+typedef int64_t (*ptr_cb)(void *);
+int64_t cb_call_ptr(ptr_cb f, void *p) {
+    return f(p);
+}
+
 // Callbacks with the same shapes: C calls the Go callback.
 int64_t cb_call_split_s16(int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t,
                                        struct pair_i64, int64_t)) {

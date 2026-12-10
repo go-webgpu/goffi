@@ -198,7 +198,8 @@ func callbackWrap(a *callbackArgs) {
 		case reflect.Bool:
 			// A C _Bool is one byte; the rest of its register is unspecified.
 			p := nextSlot(false, argType)
-			val = reflect.ValueOf(*(*uint8)(p) != 0)
+			val = reflect.New(argType).Elem() // named bool types too
+			val.SetBool(*(*uint8)(p) != 0)
 
 		case reflect.Pointer:
 			p := nextSlot(false, argType)
@@ -206,7 +207,7 @@ func callbackWrap(a *callbackArgs) {
 
 		case reflect.UnsafePointer:
 			p := nextSlot(false, argType)
-			val = reflect.ValueOf(*(*unsafe.Pointer)(p))
+			val = reflect.ValueOf(*(*unsafe.Pointer)(p)).Convert(argType) // named unsafe.Pointer types too
 
 		default:
 			p := nextSlot(false, argType)

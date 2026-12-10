@@ -17,6 +17,15 @@ so a caller can tell an unimplemented case from a broken one.
 Return values follow the same rows: amd64 and arm64 return integers, pointers,
 bool and floats; Windows returns exactly one uintptr-sized value.
 
+A returned pointer (`*T` or `unsafe.Pointer`) must not refer to Go memory that
+C keeps after the callback returns, unless the memory is pinned
+(`runtime.Pinner`) for as long as C uses it: the garbage collector does not see
+C's copy. goffi cannot check this (cgo checks the pointer's value at run time;
+goffi has only the type), so returning C memory or a `runtime/cgo.Handle` is
+the safe default. Struct arguments may hold strings and slices, whose headers
+match C `{pointer, length}` shapes such as `WGPUStringView`; `NewCallback`
+panics on an interface, map, chan or func field, which C cannot produce.
+
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
 uintptr-sized result; that is the whole contract the platform offers without
