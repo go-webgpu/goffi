@@ -50,6 +50,9 @@ func prepareCallInterfaceCore(
 	if !isValidType(returnType) {
 		return newInvalidTypeError("returnType", int(returnType.Kind), "unsupported type kind")
 	}
+	if reason := checkLayout(returnType); reason != "" {
+		return newInvalidTypeError("returnType", int(returnType.Kind), reason)
+	}
 
 	// Calculate stack size
 	stackBytes := uintptr(0)
@@ -61,6 +64,9 @@ func prepareCallInterfaceCore(
 		}
 		if !isValidType(t) {
 			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, "unsupported type kind")
+		}
+		if reason := checkLayout(t); reason != "" {
+			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, reason)
 		}
 		stackBytes = align(stackBytes, t.Alignment)
 		stackBytes += align(t.Size, 8)
@@ -236,6 +242,52 @@ func isValidType(t *types.TypeDescriptor) bool {
 	default:
 		return false
 	}
+}
+
+// maxTypeSize bounds the size of one type descriptor. It keeps the layout
+// arithmetic (sizes, offsets, stack bytes) far from uintptr overflow; no C
+// value passed by value comes anywhere near it.
+const maxTypeSize = 1 << 30
+
+// checkLayout returns why t's size or alignment cannot describe a C type, or
+// "" when they can: the alignment of every type that has a size is a power
+// of two, a size is at most maxTypeSize, and a struct is at least as large as
+// its members laid out at their alignments. Descriptors filled in by hand
+// skip initializeCompositeType, so without this a zero or odd alignment, or a
+// size that wraps, reached the layout code (align() assumes a power of two).
+func checkLayout(t *types.TypeDescriptor) string {
+	if t.Kind == types.VoidType {
+		return ""
+	}
+	if t.Size > maxTypeSize {
+		return "size exceeds 1 GiB"
+	}
+	if t.Size > 0 && (t.Alignment == 0 || t.Alignment&(t.Alignment-1) != 0) {
+		return "alignment must be a power of two"
+	}
+	if t.Kind != types.StructType {
+		return ""
+	}
+	var end uintptr
+	for _, m := range t.Members {
+		if m == nil {
+			return "struct member is nil"
+		}
+		if reason := checkLayout(m); reason != "" {
+			return "struct member: " + reason
+		}
+		if m.Alignment > 0 {
+			end = align(end, m.Alignment)
+		}
+		end += m.Size
+		if end > maxTypeSize {
+			return "struct members exceed 1 GiB"
+		}
+	}
+	if end > t.Size {
+		return "struct size is smaller than its members"
+	}
+	return ""
 }
 
 // align aligns value to specified boundary
