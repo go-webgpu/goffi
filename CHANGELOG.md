@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Contributors run the checks CI runs; `scripts/pre-release-check.sh` is gone.** It duplicated the CI jobs and had drifted from them. `CONTRIBUTING.md` lists the checks: format, lint on every target, tests and the race detector.
 - **`.gitignore` rules are anchored to the repository root.** Bare file names such as `INDEX.md` matched in every directory and could hide public files; scratch patterns (`test_*`, `QUICK_START*.md`, …) now apply to the root only. Binaries built in an example directory, profiles (`*.prof`) and coverage files (`coverage.*`) are ignored.
 
+### Fixed
+- **Windows amd64: ordinary calls no longer allocate.** The call path built its argument slots with `make([]uintptr, n)`; the compiler keeps that on the stack only for small lengths, so from five slots up every call cost one heap allocation (48–64 B — one allocation on every Vulkan wrapper call with five or more arguments, found in wgpu's Windows benchmarks). The slots now live in a fixed stack array, as on the Unix paths, and a Windows test asserts zero allocations for one- and five-slot calls on Go 1.25 and 1.27.
+
 ## [0.6.8] - 2026-11-01
 
 ### Changed
