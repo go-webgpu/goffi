@@ -98,7 +98,7 @@ func sysvClasses(t *types.TypeDescriptor) (sse [2]bool, n int, memory bool) {
 	case types.FloatType, types.DoubleType:
 		return [2]bool{true, false}, 1, false
 	case types.StructType:
-		if t.Size > 16 {
+		if sysvMemoryClass(t) {
 			return sse, 0, true
 		}
 		n = int((t.Size + 7) / 8)
@@ -152,7 +152,7 @@ func (a *SysVAllocator) place(t *types.TypeDescriptor) sysvPlacement {
 // sysvRetInMemory reports whether the result of cif is returned through a
 // hidden pointer, which takes RDI before any argument.
 func sysvRetInMemory(cif *types.CallInterface) bool {
-	return cif.ReturnType.Kind == types.StructType && cif.ReturnType.Size > 16
+	return cif.ReturnType.Kind == types.StructType && sysvMemoryClass(cif.ReturnType)
 }
 
 // sysvStackBytes returns the stack bytes the arguments of cif need.
