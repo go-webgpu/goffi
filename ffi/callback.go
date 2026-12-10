@@ -260,8 +260,10 @@ func callbackWrap(a *callbackArgs) {
 
 		switch ca.kind {
 		case reflect.Bool:
-			// Bool comes from integer register
-			val = reflect.ValueOf(*slot != 0)
+			// A C _Bool is one byte (bit 0 the value, bits 1-7 zero); the rest
+			// of its register or stack word is unspecified (psABI §3.2.3).
+			val = reflect.New(argType).Elem()
+			val.SetBool(*(*uint8)(unsafe.Pointer(slot)) != 0)
 
 		case reflect.Pointer:
 			// Double-indirection: reinterpret uintptr bits as pointer without

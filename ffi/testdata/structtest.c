@@ -485,3 +485,11 @@ struct packed_ci return_packed_ci(int32_t i) {
     struct packed_ci p = {'x', i};
     return p;
 }
+
+// Passes 0x100 in the register of a callback argument that Go declares as
+// bool: the low byte, which is all a C _Bool defines, is 0, so the callback
+// must see false. The upper bits of a _Bool register are unspecified.
+typedef int64_t (*bool_word_cb)(uint64_t, uint64_t);
+int64_t cb_call_bool_dirty(bool_word_cb f) {
+    return f(0x100, 0x101);
+}
