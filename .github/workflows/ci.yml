@@ -414,6 +414,12 @@ jobs:
           "$RUNNER_TEMP/linktest-pie"
           go build -buildmode=c-shared -o "$RUNNER_TEMP/liblinktest.so" ./internal/linktest
 
+      # -tags nofakecgo without purego (or another cgo runtime) in the binary:
+      # LoadLibrary must report it, not die in runtime.cgocall.
+      - name: nofakecgo without a cgo runtime reports an error (Linux, cgo=0)
+        if: runner.os == 'Linux' && matrix.cgo == '0'
+        run: go run -tags nofakecgo ./internal/nofakecgocheck
+
       # As a normal user TestSetuidEtc can only check that syscall.Set*id
       # fails with EPERM instead of panicking. As root it checks that every
       # thread of the process got the new credentials (glibc setxid

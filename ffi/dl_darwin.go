@@ -57,6 +57,9 @@ func LoadLibrary(name string) (unsafe.Pointer, error) {
 	if err := checkCName("load", name); err != nil {
 		return nil, err
 	}
+	if err := checkCgoRuntime(); err != nil {
+		return nil, &LibraryError{Operation: "load", Name: name, Err: err}
+	}
 	handle, err := dl.Dlopen(name, RTLD_NOW|RTLD_GLOBAL)
 	if err != nil {
 		return nil, &LibraryError{
