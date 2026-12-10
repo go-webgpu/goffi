@@ -734,24 +734,35 @@ func TestCallback_NoGarbageCollection(t *testing.T) {
 	}
 }
 
+// newCallbackBenchBase is the registry count before the first run of
+// BenchmarkNewCallback. The benchmark function runs several times (once per
+// b.N probe and once per -count), and the registry never shrinks, so a count
+// captured on each run can already be maxCallbacks; resetting to it then
+// panics on the next registration.
+var newCallbackBenchBase = sync.OnceValue(func() int {
+	callbacks.mu.Lock()
+	defer callbacks.mu.Unlock()
+	return callbacks.count
+})
+
 // Benchmark callback registration.
 func BenchmarkNewCallback(b *testing.B) {
 	callback := func(x int) int {
 		return x * 2
 	}
 
-	// Save initial count
-	callbacks.mu.Lock()
-	initialCount := callbacks.count
-	callbacks.mu.Unlock()
+	base := newCallbackBenchBase()
+	if base >= maxCallbacks {
+		b.Skip("callback registry already full")
+	}
 
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		// Check if we're approaching the limit
+		// Reuse the slots this benchmark owns once the registry is full.
 		callbacks.mu.Lock()
 		if callbacks.count >= maxCallbacks {
-			callbacks.count = initialCount // Reset for benchmark
+			callbacks.count = base
 		}
 		callbacks.mu.Unlock()
 
