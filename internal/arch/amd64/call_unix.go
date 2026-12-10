@@ -37,6 +37,14 @@ func (i *Implementation) Execute(
 	// that does not fit is an error, never a write past the area. A
 	// CallInterface filled in by hand reaches this point without the check in
 	// PrepareCallInterface.
+	// An argument larger than the whole stack area cannot fit, and checking
+	// it first keeps the sum in sysvStackBytes from wrapping around.
+	for _, argType := range cif.ArgTypes {
+		if argType.Size > MaxStackBytes {
+			return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes of stack the amd64 call path supports",
+				argType.Size, MaxStackBytes)
+		}
+	}
 	stackBytes := sysvStackBytes(cif)
 	if stackBytes > MaxStackBytes {
 		return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the amd64 call path supports %d",
