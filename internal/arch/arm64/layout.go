@@ -109,89 +109,110 @@ func isAppleOS(goos string) bool {
 // only on the argument types, so PrepareCallInterface can validate a call
 // and Execute places the values with the same rules.
 func layoutArgs(cif *types.CallInterface, goos string) ([]argLoc, uintptr, error) {
+	locs := make([]argLoc, len(cif.ArgTypes))
+	p := newArgPlacer(cif, goos)
+	for i := range locs {
+		loc, err := p.next(i)
+		if err != nil {
+			return nil, 0, err
+		}
+		locs[i] = loc
+	}
+	return locs, p.stack.Bytes(), nil
+}
+
+// argPlacer gives the locations of the arguments of cif one at a time, in
+// order. Execute places each value as soon as its location is known, so a
+// call keeps no layout and allocates none.
+type argPlacer struct {
+	cif        *types.CallInterface
+	stack      StackAllocator
+	ngrn, nsrn int // next X / V register
+}
+
+func newArgPlacer(cif *types.CallInterface, goos string) argPlacer {
+	return argPlacer{cif: cif, stack: NewStackAllocator(goos)}
+}
+
+func (p *argPlacer) toStack(align, size uintptr) argLoc {
+	return argLoc{kind: locStack, offset: p.stack.Alloc(align, size), size: size}
+}
+
+// next returns the location of argument i. It is called for i = 0, 1, ...
+// in turn.
+func (p *argPlacer) next(i int) (argLoc, error) {
 	const nRegs = 8 // X0-X7 and V0-V7
 
-	locs := make([]argLoc, len(cif.ArgTypes))
-	stack := NewStackAllocator(goos)
-	ngrn, nsrn := 0, 0 // next X / V register
-
-	toStack := func(align, size uintptr) argLoc {
-		return argLoc{kind: locStack, offset: stack.Alloc(align, size), size: size}
+	t := p.cif.ArgTypes[i]
+	if t == nil {
+		return argLoc{}, fmt.Errorf("goffi: argument %d has no type", i)
+	}
+	// Apple: from the first variadic argument on, everything goes on the
+	// stack in 8-byte slots.
+	if p.stack.apple && p.cif.FixedArgCount > 0 && i == p.cif.FixedArgCount {
+		p.ngrn, p.nsrn = nRegs, nRegs
+		p.stack.variadic = true
 	}
 
-	for i, t := range cif.ArgTypes {
-		if t == nil {
-			return nil, 0, fmt.Errorf("goffi: argument %d has no type", i)
+	size, align := ensureStructLayout(t)
+
+	switch t.Kind {
+	case types.FloatType, types.DoubleType:
+		if p.nsrn < nRegs {
+			loc := argLoc{kind: locFPR, reg: p.nsrn, nregs: 1, elem: size, size: size}
+			p.nsrn++
+			return loc, nil
 		}
-		// Apple: from the first variadic argument on, everything goes on the
-		// stack in 8-byte slots.
-		if stack.apple && cif.FixedArgCount > 0 && i == cif.FixedArgCount {
-			ngrn, nsrn = nRegs, nRegs
-			stack.variadic = true
+		return p.toStack(align, size), nil
+
+	case types.IntType, types.SInt8Type, types.UInt8Type, types.SInt16Type, types.UInt16Type,
+		types.SInt32Type, types.UInt32Type, types.SInt64Type, types.UInt64Type, types.PointerType:
+		if p.ngrn < nRegs {
+			loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: 1, size: size}
+			p.ngrn++
+			return loc, nil
+		}
+		loc := p.toStack(align, size)
+		loc.widen = p.stack.WidensIntegers()
+		return loc, nil
+
+	case types.StructType:
+		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 {
+			elem := uintptr(8)
+			if elemKind == types.FloatType {
+				elem = 4
+			}
+			if p.nsrn+count <= nRegs {
+				loc := argLoc{kind: locFPR, reg: p.nsrn, nregs: count, elem: elem, size: size}
+				p.nsrn += count
+				return loc, nil
+			}
+			p.nsrn = nRegs
+			return p.toStack(align, size), nil
 		}
 
-		size, align := ensureStructLayout(t)
-
-		switch t.Kind {
-		case types.FloatType, types.DoubleType:
-			if nsrn < nRegs {
-				locs[i] = argLoc{kind: locFPR, reg: nsrn, nregs: 1, elem: size, size: size}
-				nsrn++
-			} else {
-				locs[i] = toStack(align, size)
+		if size > 16 {
+			// Passed as a pointer to a copy, like a pointer argument.
+			if p.ngrn < nRegs {
+				loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: 1, size: 8, byRef: true}
+				p.ngrn++
+				return loc, nil
 			}
-
-		case types.IntType, types.SInt8Type, types.UInt8Type, types.SInt16Type, types.UInt16Type,
-			types.SInt32Type, types.UInt32Type, types.SInt64Type, types.UInt64Type, types.PointerType:
-			if ngrn < nRegs {
-				locs[i] = argLoc{kind: locGPR, reg: ngrn, nregs: 1, size: size}
-				ngrn++
-			} else {
-				locs[i] = toStack(align, size)
-				locs[i].widen = stack.WidensIntegers()
-			}
-
-		case types.StructType:
-			if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 {
-				elem := uintptr(8)
-				if elemKind == types.FloatType {
-					elem = 4
-				}
-				if nsrn+count <= nRegs {
-					locs[i] = argLoc{kind: locFPR, reg: nsrn, nregs: count, elem: elem, size: size}
-					nsrn += count
-				} else {
-					nsrn = nRegs
-					locs[i] = toStack(align, size)
-				}
-				break
-			}
-
-			if size > 16 {
-				// Passed as a pointer to a copy, like a pointer argument.
-				if ngrn < nRegs {
-					locs[i] = argLoc{kind: locGPR, reg: ngrn, nregs: 1, size: 8, byRef: true}
-					ngrn++
-				} else {
-					locs[i] = toStack(8, 8)
-					locs[i].byRef = true
-				}
-				break
-			}
-
-			n := int((size + 7) / 8)
-			if ngrn+n <= nRegs {
-				locs[i] = argLoc{kind: locGPR, reg: ngrn, nregs: n, size: size}
-				ngrn += n
-			} else {
-				ngrn = nRegs
-				locs[i] = toStack(align, size)
-			}
-
-		default:
-			return nil, 0, fmt.Errorf("goffi: argument %d: unsupported type kind %d", i, t.Kind)
+			loc := p.toStack(8, 8)
+			loc.byRef = true
+			return loc, nil
 		}
+
+		n := int((size + 7) / 8)
+		if p.ngrn+n <= nRegs {
+			loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: n, size: size}
+			p.ngrn += n
+			return loc, nil
+		}
+		p.ngrn = nRegs
+		return p.toStack(align, size), nil
+
+	default:
+		return argLoc{}, fmt.Errorf("goffi: argument %d: unsupported type kind %d", i, t.Kind)
 	}
-
-	return locs, stack.Bytes(), nil
 }

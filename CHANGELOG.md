@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Windows amd64: ordinary calls no longer allocate.** The call path built its argument slots with `make([]uintptr, n)`; the compiler keeps that on the stack only for small lengths, so from five slots up every call cost one heap allocation (48–64 B — one allocation on every Vulkan wrapper call with five or more arguments, found in wgpu's Windows benchmarks). The slots now live in a fixed stack array, as on the Unix paths, and a Windows test asserts zero allocations for one- and five-slot calls on Go 1.25 and 1.27.
+- **arm64: every call with arguments allocated its argument layout.** Since v0.6.6 the arm64 call path built the layout of the arguments with `make([]argLoc, n)` in a function that returned it, so the slice escaped to the heap: one allocation (56 bytes per argument) per call on Linux, macOS, Windows and FreeBSD arm64, where v0.6.3 made none. The call now computes each argument's location as it places the value, keeps no layout and allocates nothing, with the same layout rules `PrepareCallInterface` checks against; calls are also faster (on an Apple M4, `BenchmarkGoffiOverhead` 60.4 → 56.1 ns, `BenchmarkGoffiMultipleArgs` 114.6 → 88.3 ns). New tests check that calls with one and three arguments make no allocation on arm64, and that a hand-built `CallInterface` whose arguments do not fit on the stack is still an error at the call. ([#124](https://github.com/go-webgpu/goffi/issues/124))
 
 ## [0.6.8] - 2026-11-01
 
