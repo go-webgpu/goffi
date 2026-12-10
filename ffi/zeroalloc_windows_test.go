@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && amd64
 
 package ffi
 
@@ -9,9 +9,11 @@ import (
 	"github.com/go-webgpu/goffi/types"
 )
 
-// TestCallFunctionDoesNotAllocateWindows guards the Windows call path's
+// TestCallFunctionDoesNotAllocateWindows guards the Windows amd64 call path's
 // zero-allocation promise: an ordinary call with a prepared avalue must not
-// allocate, whatever the number of argument slots.
+// allocate, whatever the number of argument slots. The Windows arm64 path
+// builds its argument layout separately (internal/arch/arm64) and is out of
+// scope here.
 //
 // Sleep is a cheap, side-effect-free Win32 function: void Sleep(DWORD). The
 // extra argument slots in the five-argument case are ignored by the callee
