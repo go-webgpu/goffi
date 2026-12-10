@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
+
+//go:build !windows && !((amd64 || arm64) && (linux || darwin || freebsd) && !(android && amd64))
+
+// Fallback for the platforms goffi has no call path for (386, arm, riscv64,
+// loong64, ppc64le, s390x, netbsd, openbsd, illumos, android/amd64, ...).
+// The package compiles there, so a program or library that imports goffi
+// still builds for every target, and every entry point reports the platform
+// as unsupported at run time instead.
+
+package ffi
+
+import (
+	"runtime"
+	"unsafe"
+)
+
+// RTLD flags, defined for API parity with the supported Unix targets; they
+// have no effect here.
+const (
+	RTLD_NOW    = 0
+	RTLD_GLOBAL = 0
+)
+
+func unsupportedPlatform() error {
+	return &UnsupportedPlatformError{OS: runtime.GOOS, Arch: runtime.GOARCH}
+}
+
+// LoadLibrary reports *UnsupportedPlatformError on this platform.
+func LoadLibrary(name string) (unsafe.Pointer, error) {
+	if err := checkCName("load", name); err != nil {
+		return nil, err
+	}
+	return nil, &LibraryError{Operation: "load", Name: name, Err: unsupportedPlatform()}
+}
+
+// GetSymbol reports *UnsupportedPlatformError on this platform.
+func GetSymbol(handle unsafe.Pointer, name string) (unsafe.Pointer, error) {
+	if err := checkCName("symbol", name); err != nil {
+		return nil, err
+	}
+	return nil, &LibraryError{Operation: "symbol", Name: name, Err: unsupportedPlatform()}
+}
+
+// FreeLibrary returns nil for a nil handle, as on every platform, and
+// otherwise reports *UnsupportedPlatformError (no handle can exist here).
+func FreeLibrary(handle unsafe.Pointer) error {
+	if handle == nil {
+		return nil
+	}
+	return &LibraryError{Operation: "free", Err: unsupportedPlatform()}
+}
+
+// NewCallback panics on this platform: there is no trampoline for C to call.
+func NewCallback(fn any) uintptr {
+	panic("ffi: " + unsupportedPlatform().Error())
+}

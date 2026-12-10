@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build amd64 && (linux || darwin || freebsd || windows) && !(android && amd64)
 
 package ffi
 
