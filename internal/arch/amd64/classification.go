@@ -25,6 +25,10 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 	case types.DoubleType:
 		return types.ReturnInXMM64
 	case types.StructType:
+		if runtime.GOOS != "windows" && sysvMemoryClass(t) {
+			// MEMORY class: sret pointer (also for small packed structs).
+			return types.ReturnViaPointer | types.ReturnVoid
+		}
 		// System V: a struct of one eightbyte whose members are all float or
 		// double is SSE class and comes back in XMM0 ({float}, {double},
 		// {float, float}). Win64 returns 1/2/4/8-byte structs in RAX whatever
@@ -68,6 +72,35 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 		}
 		return types.ReturnViaPointer | types.ReturnVoid
 	}
+}
+
+// sysvHasUnalignedMember reports whether struct t has a scalar member, at any
+// nesting depth, whose offset is not a multiple of its size, as in a packed
+// struct { char c; int i; }. System V AMD64 ABI §3.2.3: such an object has
+// class MEMORY, so it is passed on the stack and returned through a hidden
+// pointer whatever its size. ffi's TestPackedStructs_MatchGCCAndClang checks
+// 48 layouts against both compilers. They disagree on three, which goffi
+// cannot match for both: a nested struct whose own alignment is broken while
+// its scalars stay aligned (gcc: registers, clang: memory; goffi follows
+// gcc), and an array of packed structs whose later elements are unaligned
+// (descriptors have no array kind; goffi follows clang). A descriptor with a
+// size but no members cannot be checked and is classified by size alone.
+func sysvHasUnalignedMember(t *types.TypeDescriptor) bool {
+	unaligned := false
+	walkScalarMembers(t, 0, func(off uintptr, m *types.TypeDescriptor) bool {
+		if m.Size > 0 && off%m.Size != 0 {
+			unaligned = true
+			return false
+		}
+		return true
+	})
+	return unaligned
+}
+
+// sysvMemoryClass reports whether struct t has class MEMORY under System V
+// AMD64: larger than two eightbytes, or holding an unaligned member.
+func sysvMemoryClass(t *types.TypeDescriptor) bool {
+	return t.Size > 16 || sysvHasUnalignedMember(t)
 }
 
 // classifyEightbyte reports whether the eightbyte [startOff, endOff) of struct
@@ -124,7 +157,7 @@ func classifyArgumentAMD64(t *types.TypeDescriptor, abi types.CallingConvention)
 	case types.FloatType, types.DoubleType:
 		res.SSECount = 1
 	case types.StructType:
-		if t.Size > 16 {
+		if t.Size > 16 || (runtime.GOOS != "windows" && sysvHasUnalignedMember(t)) {
 			// MEMORY class: passed on the stack. No GP or SSE registers consumed.
 			// The caller copies the struct bytes; the callee receives a copy on its stack frame.
 		} else {
