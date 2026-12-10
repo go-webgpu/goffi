@@ -83,11 +83,11 @@ func Dlopen(path string, mode int) (uintptr, error) {
 	// Convert Go string to C string
 	pathBytes := append([]byte(path), 0)
 
-	args := dlopenArgs{
+	args := escape(&dlopenArgs{
 		fn:   dlopen_stubABI0,
 		path: &pathBytes[0],
 		mode: mode,
-	}
+	})
 
 	// dlerror() reports the calling thread's last error, and its string
 	// lives only until the next dlerror() on that thread. Each runtime_cgocall
@@ -97,7 +97,7 @@ func Dlopen(path string, mode int) (uintptr, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	runtime_cgocall(dlopen_wrapperABI0, unsafe.Pointer(&args))
+	runtime_cgocall(dlopen_wrapperABI0, unsafe.Pointer(args))
 
 	if args.result == 0 {
 		errMsg := dlerrorString()
@@ -112,17 +112,17 @@ func Dlsym(handle uintptr, name string) (uintptr, error) {
 	// Convert Go string to C string
 	nameBytes := append([]byte(name), 0)
 
-	args := dlsymArgs{
+	args := escape(&dlsymArgs{
 		fn:     dlsym_stubABI0,
 		handle: handle,
 		symbol: &nameBytes[0],
-	}
+	})
 
 	// See Dlopen: dlerror() must run on the thread whose dlsym failed.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	runtime_cgocall(dlsym_wrapperABI0, unsafe.Pointer(&args))
+	runtime_cgocall(dlsym_wrapperABI0, unsafe.Pointer(args))
 
 	if args.result == 0 {
 		errMsg := dlerrorString()
@@ -142,11 +142,11 @@ func Dlclose(handle uintptr) error {
 // OS thread locked since the failed dlopen/dlsym; the returned Go string is a
 // copy, so it stays valid after the thread is unlocked.
 func dlerrorString() string {
-	args := dlerrorArgs{
+	args := escape(&dlerrorArgs{
 		fn: dlerror_stubABI0,
-	}
+	})
 
-	runtime_cgocall(dlerror_wrapperABI0, unsafe.Pointer(&args))
+	runtime_cgocall(dlerror_wrapperABI0, unsafe.Pointer(args))
 
 	ptr := args.result
 	if ptr == nil {
