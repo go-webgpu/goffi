@@ -132,9 +132,10 @@ func Dlsym(handle uintptr, name string) (uintptr, error) {
 	return args.result, nil
 }
 
-// Dlclose unloads a dynamic library
+// Dlclose does not unload the library: goffi keeps libraries loaded for the
+// life of the process, so function pointers and callback trampolines handed
+// out for them never dangle. ffi.FreeLibrary documents this.
 func Dlclose(handle uintptr) error {
-	// Not implemented yet
 	return nil
 }
 

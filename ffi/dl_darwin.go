@@ -6,7 +6,7 @@
 // ✅ syscall6 (internal/syscall) - Core C function calls (~30ns overhead)
 // ✅ Dlopen (internal/dl) - Library loading via runtime.cgocall
 // ✅ Dlsym (internal/dl) - Symbol resolution via 4-layer architecture
-// ✅ Dlclose (internal/dl) - Library unloading
+// ✅ Dlclose (internal/dl) - no-op: libraries stay loaded (see FreeLibrary)
 //
 // Architecture: Four-layer approach using runtime.cgocall + JMP stubs
 // The implementation is IDENTICAL to Linux because both platforms use
@@ -119,8 +119,11 @@ func GetSymbol(handle unsafe.Pointer, name string) (unsafe.Pointer, error) {
 
 // FreeLibrary unloads a previously loaded library using dlclose.
 //
-// This function decrements the reference count of the loaded library. When the
-// reference count reaches zero, the library is unloaded from memory.
+// On Linux, macOS and FreeBSD the library currently stays loaded for the life
+// of the process: FreeLibrary does not call dlclose, so function pointers and
+// callbacks into the library stay valid (as on Android, where goffi loads with
+// RTLD_NODELETE). Calling it keeps code portable to Windows, where it calls
+// FreeLibrary and the library may be unloaded.
 //
 // Parameters:
 //   - handle: Library handle from LoadLibrary (can be nil)
