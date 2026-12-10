@@ -17,7 +17,8 @@ import (
 const maxWindowsSlots = 4 + 9
 
 // Execute implements arch.FunctionCaller for Windows AMD64.
-// errnoFn is always 0 on Windows (ErrnoFnAddr returns 0); cerrno is always 0.
+// errnoFn is always 0 on Windows (ErrnoFnAddr returns 0); cerrno is the
+// GetLastError value syscall.SyscallN captured after the call.
 func (i *Implementation) Execute(
 	cif *types.CallInterface,
 	fn unsafe.Pointer,
@@ -111,7 +112,9 @@ func (i *Implementation) Execute(
 	// Call via syscall.SyscallN — handles all args including stack args (5+).
 	// On windows/amd64, its second result contains the raw XMM0 bits so callers
 	// can recover scalar floating-point return values.
-	ret, floatRet, _ := syscall.SyscallN(uintptr(fn), args...)
+	// Its third result is GetLastError() read on the calling thread right after
+	// the call; reading it later from Go could see another call's value.
+	ret, floatRet, lastErr := syscall.SyscallN(uintptr(fn), args...)
 
 	runtime.KeepAlive(avalue)
 	runtime.KeepAlive(rvalue)
@@ -122,7 +125,7 @@ func (i *Implementation) Execute(
 		returnBits = floatRet
 	}
 
-	// cerrno is always 0 on Windows: errno capture via __errno_location is not applicable.
-	// Windows Win32 errors use GetLastError(); CRT errno is rarely used for Win32 APIs.
-	return 0, i.handleReturn(cif, rvalue, uint64(returnBits), 0, 0, 0)
+	// On Windows the errno CallFunction returns is the thread's last-error
+	// value (GetLastError), the error code Win32 functions set.
+	return uintptr(lastErr), i.handleReturn(cif, rvalue, uint64(returnBits), 0, 0, 0)
 }

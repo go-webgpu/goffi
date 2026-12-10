@@ -218,8 +218,12 @@ func PrepareVariadicCallInterface(
 //
 // errno is captured inside the assembly trampoline immediately after the C
 // function returns, before the Go runtime can migrate the goroutine to a
-// different OS thread. On Windows, errno is always 0 (use syscall.GetLastError()
-// for Win32 error codes).
+// different OS thread. On Windows amd64 the returned errno is the thread's
+// last-error value (GetLastError) read right after the call, which is what
+// Win32 functions set; calling syscall.GetLastError() afterwards is unreliable
+// because the goroutine may have moved to another thread. On Windows arm64 it
+// is always 0. As on Unix, the value is meaningful only when the function
+// reports failure.
 //
 // Parameters:
 //   - ctx: Context for cancellation and timeout control (use context.Background() if not needed)
@@ -362,7 +366,7 @@ func CallFunctionContext(
 //
 // errno is captured inside the assembly trampoline immediately after the C
 // function returns, before the Go runtime can migrate the goroutine to a
-// different OS thread. On Windows, errno is always 0.
+// different OS thread. On Windows amd64 it is GetLastError() (see CallFunctionContext).
 //
 // Parameters:
 //   - cif: Prepared call interface (from PrepareCallInterface)
