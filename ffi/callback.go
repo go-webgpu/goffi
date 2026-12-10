@@ -49,8 +49,11 @@ type callbackArgs struct {
 // Requirements:
 //   - fn must be a function (not nil)
 //   - fn can have multiple arguments of basic types (int, float, pointer, etc.)
-//   - fn can return at most one value of basic type
-//   - Complex types (string, slice, map, chan, interface) are not supported
+//   - fn can return at most one value of basic type; not a typed Go pointer
+//     (*T), which C would keep while the GC may free it. Return unsafe.Pointer
+//     or uintptr only for C memory, pinned memory or a runtime/cgo.Handle
+//   - Complex types (string, slice, map, chan, interface) are not supported,
+//     also not as fields of struct arguments
 //   - Maximum 2000 callbacks can be registered (program lifetime limit)
 //
 // Memory Management:
@@ -113,8 +116,10 @@ func validateCallbackSignature(typ reflect.Type) int {
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 			reflect.Uintptr, reflect.Float32, reflect.Float64,
-			reflect.Pointer, reflect.UnsafePointer, reflect.Bool, reflect.Struct:
+			reflect.Pointer, reflect.UnsafePointer, reflect.Bool:
 			// Valid types
+		case reflect.Struct:
+			checkCallbackStructArg(argType)
 		default:
 			panic("ffi: unsupported callback argument type: " + argType.Kind().String())
 		}
@@ -127,6 +132,7 @@ func validateCallbackSignature(typ reflect.Type) int {
 		// Void return is valid
 	case 1:
 		retType := typ.Out(0)
+		checkCallbackReturn(retType)
 		switch retType.Kind() {
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,

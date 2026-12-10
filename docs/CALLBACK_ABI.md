@@ -17,6 +17,14 @@ so a caller can tell an unimplemented case from a broken one.
 Return values follow the same rows: amd64 and arm64 return integers, pointers,
 bool and floats; Windows returns exactly one uintptr-sized value.
 
+A typed Go pointer (`*T`) is rejected as a return type on every platform: C
+keeps what the callback returns, but the garbage collector does not know it
+and may free and reuse the object. Return `unsafe.Pointer` or `uintptr`, and
+only for memory C may keep (C memory, memory pinned with `runtime.Pinner`, or a
+`runtime/cgo.Handle`). Struct arguments may hold only integers, floats, bool,
+pointers and arrays or structs of those; `NewCallback` panics on a field Go
+interprets (string, slice, map, interface, chan, func).
+
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
 uintptr-sized result; that is the whole contract the platform offers without

@@ -78,6 +78,7 @@ func NewCallback(fn any) uintptr {
 	}
 	{
 		retType := typ.Out(0)
+		checkCallbackReturn(retType)
 		switch retType.Kind() {
 		case reflect.Int, reflect.Int64, reflect.Uint, reflect.Uint64,
 			reflect.Uintptr, reflect.Pointer, reflect.UnsafePointer:
