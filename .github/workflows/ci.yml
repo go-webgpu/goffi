@@ -389,6 +389,19 @@ jobs:
         shell: bash
         run: go test -race -count=1 ./...
 
+      # A binary that also contains cgo code, or is linked with
+      # -linkmode=external or as c-shared, is linked by the host linker, which
+      # cannot relocate against //go:cgo_import_dynamic symbols (#72); ELF
+      # builds with cgo take the libc addresses from internal/cdl instead.
+      - name: Link with the host linker (Linux, cgo=1)
+        if: runner.os == 'Linux' && matrix.cgo == '1'
+        run: |
+          go test -count=1 -ldflags=-linkmode=external ./ffi
+          go run ./internal/linktest
+          go build -buildmode=pie -o "$RUNNER_TEMP/linktest-pie" ./internal/linktest
+          "$RUNNER_TEMP/linktest-pie"
+          go build -buildmode=c-shared -o "$RUNNER_TEMP/liblinktest.so" ./internal/linktest
+
       # As a normal user TestSetuidEtc can only check that syscall.Set*id
       # fails with EPERM instead of panicking. As root it checks that every
       # thread of the process got the new credentials (glibc setxid

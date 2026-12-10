@@ -10,8 +10,9 @@
 package dl
 
 // Link to libdl.so.2 functions using cgo_import_dynamic.
-// This works under both CGO_ENABLED=0 (where fakecgo provides the cgo runtime)
-// and CGO_ENABLED=1 (where the standard runtime/cgo is linked, see cgo.go).
+// The //go:cgo_import_dynamic directives are in dl_import_linux_nocgo.go: they
+// are used under CGO_ENABLED=0 only. With CGO_ENABLED=1 the stubs take the
+// addresses from package internal/cdl instead (see dl_elf_cgo.go).
 //
 // Note on glibc >= 2.34: libdl.so.2 is a stub (an empty .so with a versioned
 // symlink to libc.so.6). dlopen/dlsym/dlerror/dlclose all live in libc.so.6
@@ -21,14 +22,6 @@ package dl
 //   (b) older glibc (< 2.34) and musl still ship the real libdl.so.2.
 // Either way, ld.so resolves the symbols via the normal scope rules and the
 // caller never has to care which .so they ended up in.
-
-//go:cgo_import_dynamic goffi_dlopen dlopen "libdl.so.2"
-//go:cgo_import_dynamic goffi_dlsym dlsym "libdl.so.2"
-//go:cgo_import_dynamic goffi_dlerror dlerror "libdl.so.2"
-//go:cgo_import_dynamic goffi_dlclose dlclose "libdl.so.2"
-
-// Force dependency on libdl.so.2
-//go:cgo_import_dynamic _ _ "libdl.so.2"
 
 // RTLD constants from <dlfcn.h> for dynamic library loading on Linux.
 const (

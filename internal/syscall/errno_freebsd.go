@@ -1,4 +1,4 @@
-//go:build freebsd && (amd64 || arm64) && !goffi_static
+//go:build freebsd && !cgo && (amd64 || arm64) && !goffi_static
 
 package syscall
 

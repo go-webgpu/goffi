@@ -345,7 +345,7 @@ Under `-tags goffi_static`, dynamic loading is unavailable: `LoadLibrary` / `Get
 
 See README [Linking modes](../README.md#linking-modes-linux) and [ADR-001](./ADR-001-userspace-elf-loader.md). Helper: `scripts/check-elf-linking.sh`.
 
-**`CGO_ENABLED=1` on Linux and FreeBSD** ([#72](https://github.com/go-webgpu/goffi/issues/72)): goffi's `cgo_import_dynamic` stubs work only with the Go **internal** linker. `cmd/link` rejects a relocation from Go code to a dynamically imported symbol when it links externally (`cmd/link/internal/ld/data.go`; Darwin, OpenBSD, AIX and Solaris are exempt). A goffi-only `CGO_ENABLED=1` build links internally and works; any other cgo package in the binary, `-linkmode=external`, `c-shared` or `c-archive` switches to the external linker and the link fails. The fix is discussed in [#104](https://github.com/go-webgpu/goffi/issues/104).
+**`CGO_ENABLED=1` on Linux and FreeBSD** ([#72](https://github.com/go-webgpu/goffi/issues/72)): `cmd/link` rejects a relocation from Go code to a dynamically imported symbol when it links externally (`cmd/link/internal/ld/data.go`; Darwin, OpenBSD, AIX and Solaris are exempt), and any other cgo package in the binary, `-linkmode=external`, `c-shared` or `c-archive` makes it link externally. So the `//go:cgo_import_dynamic` directives for `dlopen`, `dlsym`, `dlerror` and the errno function apply only under `CGO_ENABLED=0` on ELF systems. With cgo, `internal/cdl` takes the C functions' addresses with real cgo, and the stubs (`dl_stubs_elf_cgo_*.s`, `errno_stubs_elf_cgo_*.s`) load an address and jump through it. CI links `internal/linktest`, which mixes goffi with its own cgo code, in the default, PIE, external and c-shared modes.
 
 ### avalue Indirection Convention
 
