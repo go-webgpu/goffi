@@ -473,3 +473,15 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
 // dlsym(RTLD_DEFAULT): ffi.LoadLibrary opens this library RTLD_GLOBAL. The
 // test stores a goffi callback here before loading ctorhook.
 void (*goffi_ctor_hook)(void);
+
+// A packed struct with an unaligned int. System V AMD64 gives it class MEMORY
+// (psABI §3.2.3): passed on the stack and returned through a hidden pointer,
+// although it is only 5 bytes.
+struct __attribute__((packed)) packed_ci { char c; int32_t i; };
+int64_t take_packed_ci(int64_t a, struct packed_ci p, int64_t b) {
+    return (a == 7 && b == 8 && p.c == 'x') ? p.i : -1;
+}
+struct packed_ci return_packed_ci(int32_t i) {
+    struct packed_ci p = {'x', i};
+    return p;
+}
