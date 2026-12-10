@@ -97,32 +97,35 @@ func CallNFloatErrno(fn uintptr, gpr [6]uintptr, sse [8]float64, stack []uintptr
 	// pool. The heap does not move on today's Go (non-compacting GC, confirmed
 	// through Go 1.27). If a compacting GC ever lands, add runtime.Pinner here.
 	args := syscallArgsPool.Get().(*syscallArgs)
-	defer syscallArgsPool.Put(args)
 
-	words := args.words
-	if cap(words) < len(stack) {
-		words = make([]uintptr, len(stack))
-	}
-	words = words[:len(stack)]
-	copy(words, stack)
-
-	*args = syscallArgs{
-		fn: fn,
-		a1: gpr[0], a2: gpr[1], a3: gpr[2],
-		a4: gpr[3], a5: gpr[4], a6: gpr[5],
-		nstack:  uintptr(len(words)),
-		f1:      *(*uintptr)(unsafe.Pointer(&sse[0])),
-		f2:      *(*uintptr)(unsafe.Pointer(&sse[1])),
-		f3:      *(*uintptr)(unsafe.Pointer(&sse[2])),
-		f4:      *(*uintptr)(unsafe.Pointer(&sse[3])),
-		f5:      *(*uintptr)(unsafe.Pointer(&sse[4])),
-		f6:      *(*uintptr)(unsafe.Pointer(&sse[5])),
-		f7:      *(*uintptr)(unsafe.Pointer(&sse[6])),
-		f8:      *(*uintptr)(unsafe.Pointer(&sse[7])),
-		errnoFn: errnoFn,
-		words:   words,
-	}
-	if len(words) > 0 {
+	// Fill the block field by field. A composite-literal store of the whole
+	// struct is a typedmemmove of a pointer-carrying type (zeroing, then a
+	// bulk write barrier for words), measurably slower per call. r1, r2 and
+	// errno are always written by syscallN (errno only when errnoFn != 0, so
+	// clear it here); f1/f2 are inputs and are overwritten with the results.
+	args.fn = fn
+	args.a1, args.a2, args.a3 = gpr[0], gpr[1], gpr[2]
+	args.a4, args.a5, args.a6 = gpr[3], gpr[4], gpr[5]
+	args.f1 = *(*uintptr)(unsafe.Pointer(&sse[0]))
+	args.f2 = *(*uintptr)(unsafe.Pointer(&sse[1]))
+	args.f3 = *(*uintptr)(unsafe.Pointer(&sse[2]))
+	args.f4 = *(*uintptr)(unsafe.Pointer(&sse[3]))
+	args.f5 = *(*uintptr)(unsafe.Pointer(&sse[4]))
+	args.f6 = *(*uintptr)(unsafe.Pointer(&sse[5]))
+	args.f7 = *(*uintptr)(unsafe.Pointer(&sse[6]))
+	args.f8 = *(*uintptr)(unsafe.Pointer(&sse[7]))
+	args.errno = 0
+	args.errnoFn = errnoFn
+	args.nstack = uintptr(len(stack))
+	args.stack = 0
+	if len(stack) > 0 {
+		words := args.words
+		if cap(words) < len(stack) {
+			words = make([]uintptr, len(stack))
+			args.words = words
+		}
+		words = words[:len(stack)]
+		copy(words, stack)
 		// The address of heap memory that args.words keeps alive and that the
 		// GC does not move; syscallN copies the words before the C call.
 		args.stack = uintptr(unsafe.Pointer(unsafe.SliceData(words)))
@@ -135,5 +138,9 @@ func CallNFloatErrno(fn uintptr, gpr [6]uintptr, sse [8]float64, stack []uintptr
 	f1 = *(*float64)(unsafe.Pointer(&args.f1))
 	f2 = *(*float64)(unsafe.Pointer(&args.f2))
 	cerrno = args.errno
+	// No defer, which costs a few ns per call. If a Go callback panics
+	// through the C call, Put is skipped and the block is garbage-collected
+	// instead of reused, which is harmless.
+	syscallArgsPool.Put(args)
 	return
 }

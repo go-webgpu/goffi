@@ -33,6 +33,54 @@ func (i *Implementation) Execute(
 	avalue []unsafe.Pointer,
 	errnoFn uintptr,
 ) (cerrno uintptr, err error) {
+	// Fast path: one pass over the arguments, placing scalars inline (no
+	// sysvPlacement, which is returned through memory because it holds
+	// arrays) into a fixed stack area. Signatures with struct arguments, or
+	// that need more than smallStackWords stack words, take the general path.
+	var (
+		gpr   [sysvGPRs]uintptr
+		sse   [sysvSSEs]uintptr
+		small [smallStackWords]uintptr
+		alloc SysVAllocator
+	)
+	sret := sysvRetInMemory(cif)
+	if sret {
+		gpr[alloc.GPR()] = uintptr(rvalue)
+	}
+	for idx, argType := range cif.ArgTypes {
+		k := argType.Kind
+		if k == types.StructType {
+			return i.executeGeneral(cif, fn, rvalue, avalue, errnoFn)
+		}
+		w := scalarWord(argType, avalue[idx])
+		if k == types.FloatType || k == types.DoubleType {
+			if alloc.sse < sysvSSEs {
+				sse[alloc.SSE()] = w
+				continue
+			}
+		} else if alloc.gpr < sysvGPRs {
+			gpr[alloc.GPR()] = w
+			continue
+		}
+		word := alloc.Stack(8, argType.Alignment)
+		if word >= len(small) {
+			return i.executeGeneral(cif, fn, rvalue, avalue, errnoFn)
+		}
+		small[word] = w
+	}
+	return i.finish(cif, fn, rvalue, avalue, errnoFn, sret, gpr,
+		*(*[sysvSSEs]float64)(unsafe.Pointer(&sse)), small[:alloc.StackBytes()/8])
+}
+
+// executeGeneral places any argument list, struct arguments and large stack
+// areas included.
+func (i *Implementation) executeGeneral(
+	cif *types.CallInterface,
+	fn unsafe.Pointer,
+	rvalue unsafe.Pointer,
+	avalue []unsafe.Pointer,
+	errnoFn uintptr,
+) (cerrno uintptr, err error) {
 	// The stack area is sized before any value is placed, so an argument list
 	// that does not fit is an error, never a write past the area. A
 	// CallInterface filled in by hand reaches this point without the check in
@@ -103,6 +151,21 @@ func (i *Implementation) Execute(
 		}
 	}
 
+	return i.finish(cif, fn, rvalue, avalue, errnoFn, sret, gpr, sse, stack)
+}
+
+// finish makes the call with the placed arguments and stores the result.
+func (i *Implementation) finish(
+	cif *types.CallInterface,
+	fn unsafe.Pointer,
+	rvalue unsafe.Pointer,
+	avalue []unsafe.Pointer,
+	errnoFn uintptr,
+	sret bool,
+	gpr [sysvGPRs]uintptr,
+	sse [sysvSSEs]float64,
+	stack []uintptr,
+) (cerrno uintptr, err error) {
 	// Call via syscall; errnoFn is non-zero on Unix, 0 on Windows.
 	// When errnoFn is 0, the assembly skips errno capture (TESTQ/JZ).
 	ret, r2, fret, fret2, capturedErrno := gosyscall.CallNFloatErrno(uintptr(fn), gpr, sse, stack, errnoFn)
