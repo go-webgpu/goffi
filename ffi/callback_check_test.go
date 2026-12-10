@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
 
-//go:build (linux || darwin || freebsd || windows) && (amd64 || arm64) && !goffi_static
+//go:build !goffi_static
 
 package ffi
 

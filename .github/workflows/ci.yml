@@ -220,6 +220,18 @@ jobs:
       #   is only a development symlink (ships with FreeBSD-clibs-dev).
       # - internal/fakecgo asserts the NetBSD stack_t/mutex/cond layouts at
       #   compile time, so vetting its tests for netbsd catches a drift.
+      # goffi has no call path on these targets, but a program that imports
+      # it must still build there and get "unsupported platform" at run
+      # time (ffi/platform_other.go). linux/386 binaries run on this runner.
+      - name: Unsupported targets build and report unsupported
+        run: |
+          for t in linux/386 linux/arm linux/riscv64 linux/loong64 linux/ppc64le linux/s390x \
+                   netbsd/amd64 openbsd/arm64 illumos/amd64 windows/386; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build ./ffi ./types
+          done
+          GOARCH=386 CGO_ENABLED=0 go test -count=1 \
+            -run '^(TestUnsupportedPlatform|TestNamesWithNULAreRejected|TestCheckCallbackStructArg)$' ./ffi
+
       - name: FreeBSD test build and DT_NEEDED, NetBSD fakecgo layouts
         run: |
           for arch in amd64 arm64; do

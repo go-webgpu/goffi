@@ -1,4 +1,4 @@
-//go:build (linux || darwin || freebsd) && !cgo && !nofakecgo && !goffi_static
+//go:build (linux || darwin || freebsd) && (amd64 || arm64) && !(android && amd64) && !cgo && !nofakecgo && !goffi_static
 
 package ffi
 
