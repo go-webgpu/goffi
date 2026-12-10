@@ -321,9 +321,15 @@ func maxSSERegisters(convention types.CallingConvention) int {
 
 // maxStackSlots returns the maximum number of additional stack argument slots
 // supported by the platform-specific syscall layer. Only architectures
-// without an arch.StackLayout use it: Windows amd64 (4 register slots + 9
+// without an arch.StackLayout use it: Windows amd64 (4 register slots + 38
 // stack slots, internal/arch/amd64/call_windows.go). System V amd64 and arm64
 // compute their exact stack size instead.
 func maxStackSlots(convention types.CallingConvention) int {
+	if convention == types.WindowsCallingConvention {
+		// The Windows amd64 path passes every slot to syscall.SyscallN, which
+		// takes 42 arguments on Go 1.25 and 1.26: 4 in registers, 38 on the
+		// stack (internal/arch/amd64 maxWindowsSlots).
+		return 42 - 4
+	}
 	return 9
 }
