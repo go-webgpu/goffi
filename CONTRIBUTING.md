@@ -9,7 +9,7 @@ goffi uses GitHub Flow: one long-lived branch, `main`, and short-lived branches 
 - **main** is always releasable. It is protected: changes land only through a pull request whose required CI checks are green, after a maintainer's review.
 - **Your branch**: create it from `main` in your fork. Suggested prefixes: `feat/`, `fix/`, `docs/`, `test/`, `ci/`, `refactor/`, `experiment/` (research and prototypes).
 - **One topic per pull request.** A large change is easier to review as several pull requests, each building and passing tests on its own.
-- **Releases** are cut by the maintainers from `main`: a release pull request updates `CHANGELOG.md` and `ROADMAP.md`, then the tag is created on the merged commit.
+- **Releases** are cut by the maintainers from `main`: a release pull request updates `CHANGELOG.md` and `ROADMAP.md`, then the tag is created on the merged commit. Contributors don't edit `CHANGELOG.md` — the maintainers write the entry at release time and credit the pull request there.
 
 ```bash
 # Fork go-webgpu/goffi on GitHub, then:
@@ -234,7 +234,7 @@ goffi/
 4. Implement feature with tests
 5. **Test on target platform** (critical for FFI!)
 6. Run benchmarks to ensure no performance regression
-7. Update documentation (README.md, docs/, CHANGELOG.md `[Unreleased]`)
+7. Update documentation (README.md, docs/). Leave `CHANGELOG.md` alone — the maintainers write the release notes and credit your pull request
 8. Run the checks above: format, lint on every target, tests and the race detector
 9. Create a pull request to `main`
 10. Wait for code review
@@ -252,7 +252,7 @@ goffi/
 5. Write platform-specific tests, including C-backed end-to-end tests
 6. Run benchmarks on real hardware
 7. Document limitations and ABI details
-8. Update CHANGELOG.md with platform support
+8. Note the new platform in the pull request description — the maintainers write the `CHANGELOG.md` entry at release time
 
 ### Assembly Guidelines
 
