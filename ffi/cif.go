@@ -43,7 +43,7 @@ func prepareCallInterfaceCore(
 	cif.ReturnType = returnType
 
 	// Initialize composite types
-	if err := initializeStruct(returnType); err != nil {
+	if err := initializeStruct(returnType, 0); err != nil {
 		return err
 	}
 
@@ -57,7 +57,13 @@ func prepareCallInterfaceCore(
 	// Calculate stack size
 	stackBytes := uintptr(0)
 	for i, t := range argTypes {
-		if err := initializeStruct(t); err != nil {
+		if t == nil {
+			return newInvalidTypeAtIndexError("argTypes", 0, i, "argument type is nil")
+		}
+		if t.Kind == types.VoidType {
+			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, "void is not an argument type")
+		}
+		if err := initializeStruct(t, 0); err != nil {
 			return fmt.Errorf("argument type at index %d: %w", i, err)
 		}
 		if !isValidType(t) {
@@ -202,21 +208,39 @@ func checkStackSlots(cif *types.CallInterface) error {
 	return nil
 }
 
+// maxStructDepth bounds how deeply structs nest in a descriptor. C
+// guarantees 63 levels; the bound is there so that a descriptor that
+// contains itself is rejected instead of overflowing the stack.
+const maxStructDepth = 256
+
 // initializeStruct lays out every struct in t that is not laid out yet
-// (Size 0), at any depth. A struct filled in by hand, as a packed one must
-// be, keeps its own size and alignment, but a Size 0 struct inside it is
-// laid out too: only the structs goffi laid out itself used to be walked,
-// so packed { struct { uint8_t; uint16_t; } in; float f; } with the inner
+// (Size 0), at any depth, and gives a scalar with Size 0 its kind's size.
+// A struct filled in by hand, as a packed one must be, keeps its own size
+// and alignment, but a Size 0 struct inside it is laid out too: only the
+// structs goffi laid out itself used to be walked, so
+// packed { struct { uint8_t; uint16_t; } in; float f; } with the inner
 // struct left at Size 0 was rejected as smaller than its members.
-func initializeStruct(t *types.TypeDescriptor) error {
-	if t == nil || t.Kind != types.StructType {
+func initializeStruct(t *types.TypeDescriptor, depth int) error {
+	if t == nil {
 		return nil
 	}
+	if t.Kind != types.StructType {
+		// {Kind: SInt32Type} without a size: as a struct member it
+		// took no room and moved every member after it.
+		if t.Size == 0 && t.Kind != types.VoidType && isValidType(t) {
+			t.Size = naturalAlign(t)
+		}
+		return nil
+	}
+	if depth > maxStructDepth {
+		return newInvalidTypeError("struct", int(t.Kind),
+			fmt.Sprintf("structs nest deeper than %d levels (does the struct contain itself?)", maxStructDepth))
+	}
 	if t.Size == 0 {
-		return initializeCompositeType(t)
+		return initializeCompositeType(t, depth)
 	}
 	for i, m := range t.Members {
-		if err := initializeStruct(m); err != nil {
+		if err := initializeStruct(m, depth+1); err != nil {
 			return fmt.Errorf("struct member at index %d: %w", i, err)
 		}
 	}
@@ -224,8 +248,8 @@ func initializeStruct(t *types.TypeDescriptor) error {
 }
 
 // initializeCompositeType computes the size and alignment of struct t from
-// its members, laying out nested structs first.
-func initializeCompositeType(t *types.TypeDescriptor) error {
+// its members, laying out nested structs first. depth is t's nesting depth.
+func initializeCompositeType(t *types.TypeDescriptor, depth int) error {
 	if t == nil {
 		return &TypeValidationError{
 			TypeName: "compositeType",
@@ -258,7 +282,7 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 		if member == nil {
 			return newInvalidTypeAtIndexError("structMember", 0, i, "struct member is nil")
 		}
-		if err := initializeStruct(member); err != nil {
+		if err := initializeStruct(member, depth+1); err != nil {
 			return fmt.Errorf("struct member at index %d: %w", i, err)
 		}
 		if !isValidType(member) {
@@ -312,6 +336,11 @@ func checkLayout(t *types.TypeDescriptor) string {
 		return "alignment must be a power of two"
 	}
 	if t.Kind != types.StructType {
+		// A scalar is its kind's size, or a multiple of it standing for
+		// an array (uint8_t data[7] as a 7-byte UInt8Type).
+		if k := naturalAlign(t); t.Size == 0 || t.Size%k != 0 {
+			return fmt.Sprintf("size %d is not a multiple of the kind's size %d", t.Size, k)
+		}
 		return ""
 	}
 	var end uintptr
