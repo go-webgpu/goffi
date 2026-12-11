@@ -286,6 +286,37 @@ func TestLayoutAlignedHFAOnStack(t *testing.T) {
 	}
 }
 
+func TestLayoutWindowsVariadicUsesNoVRegisters(t *testing.T) {
+	// v(int, double, struct aligned16, int64): x0, x1, x2-x3, x4.
+	locs, _ := mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, types.DoubleTypeDescriptor,
+		alignedChar(), types.SInt64TypeDescriptor)
+	wantReg(t, locs[1], locGPR, 1, 1)
+	wantReg(t, locs[2], locGPR, 2, 2)
+	wantReg(t, locs[3], locGPR, 4, 1)
+
+	// An HFA is a plain composite: v(int, struct { float x, y; }, double).
+	hf2 := structTD(types.FloatTypeDescriptor, types.FloatTypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, hf2, types.DoubleTypeDescriptor)
+	wantReg(t, locs[1], locGPR, 1, 1)
+	wantReg(t, locs[2], locGPR, 2, 1)
+
+	// The fixed arguments too: vf(float, ...).
+	locs, _ = mustLayout(t, "windows", 1, types.FloatTypeDescriptor, types.SInt64TypeDescriptor)
+	wantReg(t, locs[0], locGPR, 0, 1)
+	wantReg(t, locs[1], locGPR, 1, 1)
+
+	// A composite that does not fit in X7 goes to the stack whole.
+	pair := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
+	args := append(repeatTD(types.SInt64TypeDescriptor, 7), pair, types.SInt64TypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, args...)
+	wantStack(t, locs[7], 0, 16, false)
+	wantStack(t, locs[8], 16, 8, true)
+
+	// Without "...", Windows uses V registers.
+	locs, _ = mustLayout(t, "windows", 0, types.SInt32TypeDescriptor, types.DoubleTypeDescriptor)
+	wantReg(t, locs[1], locFPR, 0, 1)
+}
+
 func TestLayoutStackOverflowIsReported(t *testing.T) {
 	// Sixteen doubles: eight in V registers, eight 8-byte words on the stack,
 	// one more than the call path copies.

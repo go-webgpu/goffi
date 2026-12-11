@@ -45,6 +45,9 @@ import (
 //     struct's own alignment for the stack slot, at least 8, and never
 //     skips an odd X register. An HFA on the stack is aligned to 8 or 16
 //     the same way, on Apple platforms to its element.
+//   - Windows variadic functions use no V registers: floats, doubles and
+//     HFAs go in X registers or on the stack like integers and other
+//     composites, for the fixed arguments too.
 
 // maxStackBytes is the stack area the call trampoline copies for a C call:
 // maxStackArgs 8-byte words.
@@ -138,7 +141,7 @@ type argPlacer struct {
 	cif        *types.CallInterface
 	stack      StackAllocator
 	ngrn, nsrn int  // next X / V register
-	windows    bool // the struct's own alignment counts
+	windows    bool // aligned(16) counts; variadic functions use no V registers
 }
 
 func newArgPlacer(cif *types.CallInterface, goos string) argPlacer {
@@ -166,9 +169,19 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 	}
 
 	size, align := ensureStructLayout(t)
+	// Windows variadic functions pass floating-point values like integers.
+	noFPR := p.windows && p.cif.FixedArgCount > 0
 
 	switch t.Kind {
 	case types.FloatType, types.DoubleType:
+		if noFPR {
+			if p.ngrn < nRegs {
+				loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: 1, size: size}
+				p.ngrn++
+				return loc, nil
+			}
+			return p.toStack(align, size), nil
+		}
 		if p.nsrn < nRegs {
 			loc := argLoc{kind: locFPR, reg: p.nsrn, nregs: 1, elem: size, size: size}
 			p.nsrn++
@@ -188,7 +201,7 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 		return loc, nil
 
 	case types.StructType:
-		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 {
+		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 && !noFPR {
 			elem := uintptr(8)
 			if elemKind == types.FloatType {
 				elem = 4
