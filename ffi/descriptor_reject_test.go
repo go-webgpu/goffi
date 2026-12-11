@@ -69,3 +69,29 @@ func TestPrepare_ScalarWithoutSizeGetsKindSize(t *testing.T) {
 		t.Errorf("double argument without size: err %v, size %d", err, arg.Size)
 	}
 }
+
+// void is a result type only: a void struct member is no C type, and a void
+// result of size 0 is rejected, as libffi does (its err_bad_typedef test).
+// The size of a void result is otherwise not used.
+func TestPrepare_VoidOnlyAsResult(t *testing.T) {
+	voidStruct := &types.TypeDescriptor{Kind: types.StructType,
+		Members: []*types.TypeDescriptor{types.SInt32TypeDescriptor, types.VoidTypeDescriptor}}
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, types.VoidTypeDescriptor,
+		[]*types.TypeDescriptor{voidStruct}); err == nil {
+		t.Error("struct with a void member: accepted")
+	}
+	if err := PrepareCallInterface(&cif, types.DefaultCall, voidStruct, nil); err == nil {
+		t.Error("result struct with a void member: accepted")
+	}
+	if err := PrepareCallInterface(&cif, types.DefaultCall,
+		&types.TypeDescriptor{Kind: types.VoidType}, nil); err == nil {
+		t.Error("void result of size 0: accepted")
+	}
+	for _, size := range []uintptr{1, 8} {
+		if err := PrepareCallInterface(&cif, types.DefaultCall,
+			&types.TypeDescriptor{Kind: types.VoidType, Size: size, Alignment: 1}, nil); err != nil {
+			t.Errorf("void result of size %d: %v", size, err)
+		}
+	}
+}

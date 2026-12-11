@@ -325,6 +325,12 @@ const maxTypeSize = 1 << 30
 // wraps, reached the layout code (align() assumes a power of two).
 func checkLayout(t *types.TypeDescriptor) string {
 	if t.Kind == types.VoidType {
+		// Only a result can be void, and its size isn't used, but a size
+		// of 0 is no type at all: libffi rejects it too. VoidTypeDescriptor
+		// has Size 1.
+		if t.Size == 0 {
+			return "void has size 0 (use types.VoidTypeDescriptor)"
+		}
 		return ""
 	}
 	if t.Size > maxTypeSize {
@@ -347,6 +353,9 @@ func checkLayout(t *types.TypeDescriptor) string {
 	for _, m := range t.Members {
 		if m == nil {
 			return "struct member is nil"
+		}
+		if m.Kind == types.VoidType {
+			return "struct member is void"
 		}
 		if reason := checkLayout(m); reason != "" {
 			return "struct member: " + reason
