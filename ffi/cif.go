@@ -18,6 +18,7 @@ func prepareCallInterfaceCore(
 	cif *types.CallInterface,
 	convention types.CallingConvention,
 	argCount int,
+	fixedArgCount int,
 	returnType *types.TypeDescriptor,
 	argTypes []*types.TypeDescriptor,
 ) error {
@@ -37,6 +38,10 @@ func prepareCallInterfaceCore(
 
 	cif.Convention = convention
 	cif.ArgCount = argCount
+	// Set before the platform check: Apple arm64 lays variadic arguments out
+	// differently, so the stack it needs depends on it. A CallInterface
+	// reused after PrepareVariadicCallInterface must not keep the old count.
+	cif.FixedArgCount = fixedArgCount
 	cif.ArgTypes = argTypes
 	cif.ReturnType = returnType
 
