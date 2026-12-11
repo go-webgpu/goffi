@@ -22,10 +22,7 @@ func prepareCallInterfaceCore(
 	returnType *types.TypeDescriptor,
 	argTypes []*types.TypeDescriptor,
 ) error {
-	// Auto-resolve DefaultCall to platform-specific convention
-	if convention == types.DefaultCall {
-		convention = types.DefaultConvention()
-	}
+	convention = resolveConvention(convention)
 
 	// Validate input parameters
 	if convention < types.UnixCallingConvention || convention > types.GnuWindowsCallingConvention {
@@ -146,11 +143,21 @@ func callInterfaceForCall(cif *types.CallInterface) (*types.CallInterface, error
 		return nil, types.ErrUnsupportedArchitecture
 	}
 	prepared := *cif
-	if prepared.Convention == types.DefaultCall {
-		prepared.Convention = types.DefaultConvention()
-	}
+	prepared.Convention = resolveConvention(prepared.Convention)
 	prepared.Flags = arch.Registry.Classifier.ClassifyReturn(ret, prepared.Convention)
 	return &prepared, nil
+}
+
+// resolveConvention maps DefaultCall to the platform's convention. On Windows
+// it also maps UnixCallingConvention, which types.CDecl is, to the Win64
+// convention: Windows has one C calling convention and its call path always
+// uses it, so classifying a call by System V rules there counted the wrong
+// argument slots, returned structs the wrong way and left out the shadow space.
+func resolveConvention(c types.CallingConvention) types.CallingConvention {
+	if c == types.DefaultCall || (runtime.GOOS == "windows" && c == types.UnixCallingConvention) {
+		return types.DefaultConvention()
+	}
+	return c
 }
 
 // checkStackSlots is the generic argument-count check: it counts the

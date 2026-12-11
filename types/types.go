@@ -32,8 +32,10 @@ const (
 	// DefaultCall automatically selects the platform's native calling convention.
 	DefaultCall = CallingConvention(0) // Will be resolved by DefaultConvention()
 
-	// CDecl is an alias for the C calling convention on the current platform.
-	CDecl = UnixCallingConvention // Updated by init() on Windows
+	// CDecl is the C calling convention. Its value is UnixCallingConvention;
+	// on Windows ffi.PrepareCallInterface treats that as the Win64 convention,
+	// the only C calling convention there.
+	CDecl = UnixCallingConvention
 
 	// StdCall is Windows-specific (same as WindowsCallingConvention).
 	StdCall = WindowsCallingConvention
