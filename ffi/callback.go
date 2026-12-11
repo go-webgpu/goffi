@@ -71,7 +71,9 @@ type callbackArgs struct {
 //   - Complex types (string, slice, map, chan, interface) are not supported
 //     as arguments. Struct arguments (amd64 Unix) may hold strings (C
 //     {pointer, length} shapes) and slices ({pointer, length, capacity}), but
-//     not interface, map, chan, func, complex64 or complex128 fields
+//     not interface, map, chan, func, complex64 or complex128 fields. A packed
+//     C struct with a misaligned member must be taken by pointer: C passes it
+//     in memory, and nothing in the Go type says so
 //   - Maximum 2000 callbacks can be registered (program lifetime limit)
 //
 // Memory Management:

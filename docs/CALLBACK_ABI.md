@@ -30,6 +30,14 @@ pointer belongs in a `uintptr` or `unsafe.Pointer` field), and on a
 `complex64` or `complex128` field, which C passes in SSE registers that the
 dispatcher does not read for struct fields.
 
+A packed C struct (`#pragma pack`, `__attribute__((packed))`) with a member
+off its natural alignment cannot be a by-value callback argument. C passes it
+in memory, while the dispatcher classifies the Go struct you write for it
+(such as `struct{ b [5]byte }` for a packed `{char; int32_t}`) by its fields
+and reads registers, so that argument and every later one arrive wrong.
+`NewCallback` cannot tell the two apart from the Go type. Take such a struct
+by pointer.
+
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
 uintptr-sized result; that is the whole contract the platform offers without
