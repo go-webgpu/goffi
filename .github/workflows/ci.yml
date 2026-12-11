@@ -505,15 +505,20 @@ jobs:
   # callbacks and internal/fakecgo against FreeBSD's libc, libthr and kernel,
   # and the C-backed end-to-end tests with the base system compiler.
   test-freebsd:
-    name: Test - FreeBSD ${{ matrix.release }} - Go ${{ matrix.go }}
+    name: Test - FreeBSD ${{ matrix.release }} ${{ matrix.vm }} - Go ${{ matrix.go }}
     runs-on: ubuntu-latest
     needs: [lint, formatting]
-    timeout-minutes: 30
+    # An aarch64 guest runs under QEMU emulation on the x86_64 runner
+    # (vmactions' advice: the arm64 runner is slower), so it gets longer.
+    timeout-minutes: ${{ matrix.vm == 'aarch64' && 120 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         release: ['15.1', '14.5']
         go: ['1.25', 'stable']
+        vm: [x86_64]
+        include:
+          - { release: '15.1', go: stable, vm: aarch64 }
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -539,14 +544,32 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Test in FreeBSD ${{ matrix.release }}
+        if: matrix.vm == 'x86_64'
         uses: vmactions/freebsd-vm@v1.5.9
         env:
           GO_VERSION: ${{ steps.go.outputs.version }}
+          GO_ARCH: amd64
         with:
           release: ${{ matrix.release }}
-          envs: GO_VERSION
+          envs: GO_VERSION GO_ARCH
           prepare: |
-            fetch -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.freebsd-amd64.tar.gz"
+            fetch -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.freebsd-${GO_ARCH}.tar.gz"
+            rm -rf /usr/local/go
+            tar -C /usr/local -xzf /tmp/go.tar.gz
+          run: sh scripts/test-freebsd-vm.sh
+
+      - name: Test in FreeBSD ${{ matrix.release }} (aarch64)
+        if: matrix.vm == 'aarch64'
+        uses: vmactions/freebsd-vm@v1.5.9
+        env:
+          GO_VERSION: ${{ steps.go.outputs.version }}
+          GO_ARCH: arm64
+        with:
+          release: ${{ matrix.release }}
+          arch: aarch64
+          envs: GO_VERSION GO_ARCH
+          prepare: |
+            fetch -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.freebsd-${GO_ARCH}.tar.gz"
             rm -rf /usr/local/go
             tar -C /usr/local -xzf /tmp/go.tar.gz
           run: sh scripts/test-freebsd-vm.sh
@@ -555,15 +578,20 @@ jobs:
   # way it does for FreeBSD. The matrix starts with NetBSD 10.2 on the go.mod
   # minimum and stable; add more releases once the support settles.
   test-netbsd:
-    name: Test - NetBSD ${{ matrix.release }} - Go ${{ matrix.go }}
+    name: Test - NetBSD ${{ matrix.release }} ${{ matrix.vm }} - Go ${{ matrix.go }}
     runs-on: ubuntu-latest
     needs: [lint, formatting]
-    timeout-minutes: 30
+    # An aarch64 guest runs under QEMU emulation on the x86_64 runner
+    # (vmactions' advice: the arm64 runner is slower), so it gets longer.
+    timeout-minutes: ${{ matrix.vm == 'aarch64' && 120 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         release: ['10.2']
         go: ['1.25', 'stable']
+        vm: [x86_64]
+        include:
+          - { release: '10.2', go: stable, vm: aarch64 }
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -589,15 +617,34 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Test in NetBSD ${{ matrix.release }}
+        if: matrix.vm == 'x86_64'
         uses: vmactions/netbsd-vm@v1.5.3
         env:
           GO_VERSION: ${{ steps.go.outputs.version }}
+          GO_ARCH: amd64
         with:
           release: ${{ matrix.release }}
-          envs: GO_VERSION
+          envs: GO_VERSION GO_ARCH
           prepare: |
             mkdir -p /usr/local
-            ftp -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.netbsd-amd64.tar.gz"
+            ftp -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.netbsd-${GO_ARCH}.tar.gz"
+            rm -rf /usr/local/go
+            tar -C /usr/local -xzf /tmp/go.tar.gz
+          run: sh scripts/test-netbsd-vm.sh
+
+      - name: Test in NetBSD ${{ matrix.release }} (aarch64)
+        if: matrix.vm == 'aarch64'
+        uses: vmactions/netbsd-vm@v1.5.3
+        env:
+          GO_VERSION: ${{ steps.go.outputs.version }}
+          GO_ARCH: arm64
+        with:
+          release: ${{ matrix.release }}
+          arch: aarch64
+          envs: GO_VERSION GO_ARCH
+          prepare: |
+            mkdir -p /usr/local
+            ftp -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.netbsd-${GO_ARCH}.tar.gz"
             rm -rf /usr/local/go
             tar -C /usr/local -xzf /tmp/go.tar.gz
           run: sh scripts/test-netbsd-vm.sh
