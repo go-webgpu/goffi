@@ -387,8 +387,8 @@ if err != nil {
 | API style | libffi-like (prepare once, call many) | reflect-based (RegisterFunc) | Native |
 | Per-call allocations | Zero (CIF reusable) | reflect + sync.Pool per call | Zero |
 | Struct pass/return | Full (RAX+RDX, sret) | Partial (no Windows structs) | Full |
-| Callback struct args | ≤8B, 9-16B, >16B (AMD64) | Not supported (panic) | Full |
-| Callback struct returns | ≤8B, 9-16B, >16B (Unix AMD64) | Not supported (panic) | Full |
+| Callback struct args | ≤8B, 9-16B, >16B, HFAs (Unix AMD64, ARM64) | Not supported (panic) | Full |
+| Callback struct returns | ≤8B, 9-16B, >16B, HFAs (Unix AMD64, ARM64) | Not supported (panic) | Full |
 | Callback float args/returns | XMM0 / D0 (Unix amd64, arm64; Windows callbacks are `uintptr`-only) | Args yes, returns not supported (panic) | Full |
 | ARM64 HFA detection | Recursive (nested structs) | Partial (bug in nested path) | Full |
 | Typed errors | 5 types + errors.As() | Generic | N/A |
@@ -483,7 +483,7 @@ go test -v ./ffi                       # verbose, auto-detects platform
 |----------|-------------|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical architecture: assembly, ABIs, callbacks, linking |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Benchmarks, optimization strategies, Go 1.26 |
-| [docs/CALLBACK_ABI.md](docs/CALLBACK_ABI.md) | What callback signatures each platform accepts, and the arm64 struct gap |
+| [docs/CALLBACK_ABI.md](docs/CALLBACK_ABI.md) | What callback signatures each platform accepts, and how structs are decoded |
 | [docs/ANDROID.md](docs/ANDROID.md) | Android ARM64 preview ABI + build notes |
 | [docs/ADR-001-userspace-elf-loader.md](docs/ADR-001-userspace-elf-loader.md) | Research: optional pure-Go `.so` loader |
 | [CHANGELOG.md](CHANGELOG.md) | Version history, migration guides |

@@ -216,3 +216,51 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 		return argLoc{}, fmt.Errorf("goffi: argument %d: unsupported type kind %d", i, t.Kind)
 	}
 }
+
+// ArgLocation says where one argument is, for a callback that decodes it.
+type ArgLocation struct {
+	InGPR, InFPR bool    // in X registers Reg.., or in V registers Reg.., else on the stack
+	Reg, NRegs   int     // first register and how many
+	Elem         uintptr // InFPR: bytes of one element, 4 or 8 (an HFA takes one V register each)
+	Offset       uintptr // on the stack: offset from the stack pointer at the call
+	ByRef        bool    // a composite over 16 bytes: the location holds a pointer to a copy
+}
+
+// ArgPlacer gives the location of each argument of a CallInterface with the
+// rules the call path places them with. The ffi package uses it to decode
+// callback arguments.
+type ArgPlacer struct{ p argPlacer }
+
+// NewArgPlacer returns a placer for the arguments of cif on goos.
+func NewArgPlacer(cif *types.CallInterface, goos string) *ArgPlacer {
+	return &ArgPlacer{p: newArgPlacer(cif, goos)}
+}
+
+// Next returns the location of argument i; call it for i = 0, 1, ... in turn.
+func (a *ArgPlacer) Next(i int) (ArgLocation, error) {
+	l, err := a.p.next(i)
+	if err != nil {
+		return ArgLocation{}, err
+	}
+	return ArgLocation{InGPR: l.kind == locGPR, InFPR: l.kind == locFPR, Reg: l.reg, NRegs: l.nregs,
+		Elem: l.elem, Offset: l.offset, ByRef: l.byRef}, nil
+}
+
+// ReturnLayout says how a result of type t comes back (AAPCS64 §6.9): an HFA
+// of hfa elements of elem bytes in V0.., a struct over 16 bytes through the
+// buffer whose address the caller passes in X8 (inMemory), and anything
+// else in X0 and X1, or V0 for a float or double.
+func ReturnLayout(t *types.TypeDescriptor) (hfa int, elem uintptr, inMemory bool) {
+	if t.Kind != types.StructType {
+		return 0, 0, false
+	}
+	size, _ := ensureStructLayout(t)
+	if ok, n, k := isHomogeneousFloatAggregate(t); ok && n <= 4 {
+		elem = 8
+		if k == types.FloatType {
+			elem = 4
+		}
+		return n, elem, false
+	}
+	return 0, 0, size > 16
+}

@@ -332,8 +332,8 @@ func TestStackLayout_TooManyWordsIsAnError(t *testing.T) {
 // Callbacks decode the same layout: C passes the struct on the stack whole and
 // the next argument in the register that was left.
 func TestCallbackStackLayout(t *testing.T) {
-	if runtime.GOOS == "windows" || runtime.GOARCH == "arm64" {
-		t.Skip("callback struct args not supported on Windows/ARM64")
+	if runtime.GOOS == "windows" {
+		t.Skip("callback struct args not supported on Windows")
 	}
 	requireStructLib(t)
 

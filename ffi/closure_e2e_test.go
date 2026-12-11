@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
 
-//go:build ((linux && !android) || darwin || freebsd) && amd64
+//go:build ((linux && !android) || darwin || freebsd) && (amd64 || arm64)
 
 package ffi
 
@@ -29,8 +29,9 @@ func prepClosure(t *testing.T, ret *types.TypeDescriptor, args ...*types.TypeDes
 func bytesAt(p unsafe.Pointer, n int) []byte { return unsafe.Slice((*byte)(p), n) }
 
 // A packed {int32_t; uint8_t} (5 bytes, alignment 1), filled in by hand.
-// Its fields are aligned, so it travels in a register; a packed struct with a
-// misaligned field goes in memory, which goffi gets wrong until #130.
+// It travels in a register. On amd64 that's because its fields are aligned:
+// a packed struct with a misaligned field goes in memory, which goffi gets
+// wrong until #130.
 func TestClosureE2E_PackedStruct(t *testing.T) {
 	pk5 := &types.TypeDescriptor{Kind: types.StructType, Size: 5, Alignment: 1,
 		Members: []*types.TypeDescriptor{types.SInt32TypeDescriptor, types.UInt8TypeDescriptor}}
@@ -66,7 +67,8 @@ func TestClosureE2E_PackedStruct(t *testing.T) {
 }
 
 // A struct aligned to 32 bytes, filled in by hand: passed on the stack at a
-// 32-byte boundary and returned through the caller's buffer.
+// 32-byte boundary on amd64, by reference on arm64, and returned through the
+// caller's buffer.
 func TestClosureE2E_OverAlignedStruct(t *testing.T) {
 	al32 := &types.TypeDescriptor{Kind: types.StructType, Size: 32, Alignment: 32,
 		Members: []*types.TypeDescriptor{types.SInt64TypeDescriptor, types.DoubleTypeDescriptor}}

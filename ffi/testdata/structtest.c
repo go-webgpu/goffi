@@ -523,3 +523,30 @@ void cl_call_aligned(struct al32 (*f)(int64_t, int64_t, int64_t, int64_t, int64_
 int64_t cl_call_narrow(int8_t (*f)(int8_t, uint16_t), uint8_t (*g)(void)) {
     return (int64_t)f(-3, 60000) * 1000 + g();
 }
+
+// Callbacks with HFAs and structs that run out of registers (#144). On arm64
+// an HFA takes one V register per element and goes to the stack whole when
+// too few are left, a struct over 16 bytes is passed as a pointer to a copy,
+// and a struct that needs more X registers than are left goes to the stack.
+struct hfa_d4 { double a, b, c, d; };
+struct hfa_f3 { float a, b, c; };
+struct big_i64x3 { int64_t a, b, c; };
+
+double cb_call_hfa(double (*f)(struct hfa_d4, struct hfa_f3, struct big_i64x3, int32_t)) {
+    struct hfa_d4 d = {1.5, 2.5, 3.5, 4.5};
+    struct hfa_f3 s = {0.25f, 0.5f, 0.75f};
+    struct big_i64x3 b = {10, 20, 30};
+    return f(d, s, b, -7);
+}
+double cb_call_hfa_spill(double (*f)(double, double, double, double, double, double,
+                                     struct hfa_d4, double)) {
+    struct hfa_d4 d = {10, 20, 30, 40};
+    return f(1, 2, 3, 4, 5, 6, d, 7);
+}
+int64_t cb_call_struct_spill(int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
+                                          int64_t, struct pair_i64, int32_t)) {
+    struct pair_i64 p = {100, 200};
+    return f(1, 2, 3, 4, 5, 6, 7, p, 8);
+}
+void cb_ret_hfa_d4(struct hfa_d4 (*f)(double), double x, struct hfa_d4 *out) { *out = f(x); }
+void cb_ret_hfa_f3(struct hfa_f3 (*f)(float), float x, struct hfa_f3 *out) { *out = f(x); }

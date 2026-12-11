@@ -18,5 +18,5 @@ import (
 type ClosureFunc func(ret unsafe.Pointer, args []unsafe.Pointer)
 
 // ErrClosureUnsupported is returned by NewClosure on platforms where it is
-// not implemented yet: everywhere but Unix amd64.
+// not implemented yet: Windows and Android.
 var ErrClosureUnsupported = errors.New("ffi: NewClosure is not supported on this platform")
