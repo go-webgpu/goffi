@@ -43,10 +43,8 @@ func prepareCallInterfaceCore(
 	cif.ReturnType = returnType
 
 	// Initialize composite types
-	if returnType.Size == 0 && returnType.Kind == types.StructType {
-		if err := initializeCompositeType(returnType); err != nil {
-			return err
-		}
+	if err := initializeStruct(returnType); err != nil {
+		return err
 	}
 
 	if !isValidType(returnType) {
@@ -59,10 +57,8 @@ func prepareCallInterfaceCore(
 	// Calculate stack size
 	stackBytes := uintptr(0)
 	for i, t := range argTypes {
-		if t.Size == 0 && t.Kind == types.StructType {
-			if err := initializeCompositeType(t); err != nil {
-				return fmt.Errorf("argument type at index %d: %w", i, err)
-			}
+		if err := initializeStruct(t); err != nil {
+			return fmt.Errorf("argument type at index %d: %w", i, err)
 		}
 		if !isValidType(t) {
 			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, "unsupported type kind")
@@ -206,7 +202,29 @@ func checkStackSlots(cif *types.CallInterface) error {
 	return nil
 }
 
-// initializeCompositeType initializes composite type
+// initializeStruct lays out every struct in t that is not laid out yet
+// (Size 0), at any depth. A struct filled in by hand, as a packed one must
+// be, keeps its own size and alignment, but a Size 0 struct inside it is
+// laid out too: only the structs goffi laid out itself used to be walked,
+// so packed { struct { uint8_t; uint16_t; } in; float f; } with the inner
+// struct left at Size 0 was rejected as smaller than its members.
+func initializeStruct(t *types.TypeDescriptor) error {
+	if t == nil || t.Kind != types.StructType {
+		return nil
+	}
+	if t.Size == 0 {
+		return initializeCompositeType(t)
+	}
+	for i, m := range t.Members {
+		if err := initializeStruct(m); err != nil {
+			return fmt.Errorf("struct member at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// initializeCompositeType computes the size and alignment of struct t from
+// its members, laying out nested structs first.
 func initializeCompositeType(t *types.TypeDescriptor) error {
 	if t == nil {
 		return &TypeValidationError{
@@ -240,10 +258,8 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 		if member == nil {
 			return newInvalidTypeAtIndexError("structMember", 0, i, "struct member is nil")
 		}
-		if member.Size == 0 && member.Kind == types.StructType {
-			if err := initializeCompositeType(member); err != nil {
-				return fmt.Errorf("struct member at index %d: %w", i, err)
-			}
+		if err := initializeStruct(member); err != nil {
+			return fmt.Errorf("struct member at index %d: %w", i, err)
 		}
 		if !isValidType(member) {
 			return newInvalidTypeAtIndexError("structMember", int(member.Kind), i, "unsupported type kind")
