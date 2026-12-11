@@ -81,13 +81,14 @@ func (a *SysVAllocator) StackBytes() uintptr {
 	return a.stack
 }
 
-// sysvPlacement says where one argument goes.
+// sysvPlacement says where one argument goes. It is kept small: Execute
+// holds one per argument in a fixed array on its stack.
 type sysvPlacement struct {
-	n       int     // eightbytes passed in registers (0 when on the stack)
-	sse     [2]bool // class of each eightbyte: SSE (true) or INTEGER
-	reg     [2]int  // register index of each eightbyte
+	n       uint8    // eightbytes passed in registers (0 when on the stack)
+	sse     [2]bool  // class of each eightbyte: SSE (true) or INTEGER
+	reg     [2]uint8 // register index of each eightbyte
 	onStack bool
-	word    int // first stack word when onStack
+	word    uint32 // first stack word when onStack
 }
 
 // sysvClasses classifies t: n eightbytes with the given classes, or memory
@@ -98,13 +99,18 @@ func sysvClasses(t *types.TypeDescriptor) (sse [2]bool, n int, memory bool) {
 	case types.FloatType, types.DoubleType:
 		return [2]bool{true, false}, 1, false
 	case types.StructType:
-		if sysvMemoryClass(t) {
+		if t.Size > 16 {
+			return sse, 0, true
+		}
+		// One walk gives the MEMORY class and both eightbyte classes.
+		s := sysvStruct{limit: t.Size}
+		s.walk(t, 0)
+		if s.unaligned {
 			return sse, 0, true
 		}
 		n = int((t.Size + 7) / 8)
 		for i := range n {
-			start := uintptr(i) * 8
-			sse[i] = classifyEightbyte(t, start, min(start+8, t.Size))
+			sse[i] = s.field[i] && !s.integer[i]
 		}
 		return sse, n, false
 	default:
@@ -126,12 +132,12 @@ func (a *SysVAllocator) place(t *types.TypeDescriptor) sysvPlacement {
 			}
 		}
 		if a.Fits(ngpr, nsse) {
-			p.n, p.sse = n, sse
+			p.n, p.sse = uint8(n), sse
 			for i := range n {
 				if sse[i] {
-					p.reg[i] = a.SSE()
+					p.reg[i] = uint8(a.SSE())
 				} else {
-					p.reg[i] = a.GPR()
+					p.reg[i] = uint8(a.GPR())
 				}
 			}
 			return p
@@ -145,7 +151,9 @@ func (a *SysVAllocator) place(t *types.TypeDescriptor) sysvPlacement {
 		return p
 	}
 	p.onStack = true
-	p.word = a.Stack(size, t.Alignment)
+	// The word fits: Execute and PrepareCallInterface reject a call whose
+	// stack area exceeds MaxStackBytes before placing a value.
+	p.word = uint32(a.Stack(size, t.Alignment))
 	return p
 }
 
