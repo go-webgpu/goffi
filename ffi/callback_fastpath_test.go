@@ -373,6 +373,10 @@ func TestCallbackFastPath_Selection(t *testing.T) {
 		t.Errorf("named func type: C read %d, want 42", r)
 	}
 
+	if callbackIsFast(NewCallback((func(uintptr) uintptr)(nil))) {
+		t.Error("a nil func value took a fast path")
+	}
+
 	slow := map[string]any{
 		"named argument": func(a fpNamedArg, b uintptr) uintptr { return uintptr(a) + b },
 		"int64":          func(a, b int64) int64 { return a + b },

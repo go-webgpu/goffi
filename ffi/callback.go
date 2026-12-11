@@ -129,7 +129,7 @@ func newCallback(fn any, fast bool) uintptr {
 		e.args[i] = callbackArg{typ: t, kind: t.Kind(), p: placeCallbackArg(&alloc, t)}
 	}
 	if fast && fastPlacementMatches(e.args) {
-		e.fast = newFastCallback(fn, typ)
+		e.fast = newFastCallback(fn, val)
 	}
 
 	idx := callbacks.count

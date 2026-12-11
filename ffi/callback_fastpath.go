@@ -63,12 +63,16 @@ func fastBool(b bool) uintptr {
 	return 0
 }
 
-// newFastCallback returns the fast path for fn, of func type typ, or nil
+// newFastCallback returns the fast path for fn (val is its reflect.Value), or nil
 // when its signature has none. A named func type (type Handler func(uintptr))
 // is converted to its unnamed underlying type first, which is what the type
 // switch matches; named argument or result types stay on the reflect path.
-func newFastCallback(fn any, typ reflect.Type) callbackFast {
-	if typ.Name() != "" {
+// So does a nil func value: calling it must panic as reflect.Value.Call does.
+func newFastCallback(fn any, val reflect.Value) callbackFast {
+	if val.IsNil() {
+		return nil
+	}
+	if typ := val.Type(); typ.Name() != "" {
 		in := make([]reflect.Type, typ.NumIn())
 		for i := range in {
 			in[i] = typ.In(i)
@@ -77,7 +81,7 @@ func newFastCallback(fn any, typ reflect.Type) callbackFast {
 		for i := range out {
 			out[i] = typ.Out(i)
 		}
-		fn = reflect.ValueOf(fn).Convert(reflect.FuncOf(in, out, typ.IsVariadic())).Interface()
+		fn = val.Convert(reflect.FuncOf(in, out, typ.IsVariadic())).Interface()
 	}
 	return fastCallback(fn)
 }

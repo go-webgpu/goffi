@@ -71,7 +71,7 @@ func newCallback(fn any, fast bool) uintptr {
 	if fast {
 		// Fast-path signatures have at most 8 integer and 8 float scalar
 		// arguments, so all of them are in the saved registers.
-		callbacks.fast[idx] = newFastCallback(fn, typ)
+		callbacks.fast[idx] = newFastCallback(fn, val)
 	}
 	callbacks.count++
 
