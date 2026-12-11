@@ -18,13 +18,11 @@ func prepareCallInterfaceCore(
 	cif *types.CallInterface,
 	convention types.CallingConvention,
 	argCount int,
+	fixedArgCount int,
 	returnType *types.TypeDescriptor,
 	argTypes []*types.TypeDescriptor,
 ) error {
-	// Auto-resolve DefaultCall to platform-specific convention
-	if convention == types.DefaultCall {
-		convention = types.DefaultConvention()
-	}
+	convention = resolveConvention(convention)
 
 	// Validate input parameters
 	if convention < types.UnixCallingConvention || convention > types.GnuWindowsCallingConvention {
@@ -37,6 +35,10 @@ func prepareCallInterfaceCore(
 
 	cif.Convention = convention
 	cif.ArgCount = argCount
+	// Set before the platform check: Apple arm64 lays variadic arguments out
+	// differently, so the stack it needs depends on it. A CallInterface
+	// reused after PrepareVariadicCallInterface must not keep the old count.
+	cif.FixedArgCount = fixedArgCount
 	cif.ArgTypes = argTypes
 	cif.ReturnType = returnType
 
@@ -50,6 +52,9 @@ func prepareCallInterfaceCore(
 	if !isValidType(returnType) {
 		return newInvalidTypeError("returnType", int(returnType.Kind), "unsupported type kind")
 	}
+	if reason := checkLayout(returnType); reason != "" {
+		return newInvalidTypeError("returnType", int(returnType.Kind), reason)
+	}
 
 	// Calculate stack size
 	stackBytes := uintptr(0)
@@ -62,7 +67,10 @@ func prepareCallInterfaceCore(
 		if !isValidType(t) {
 			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, "unsupported type kind")
 		}
-		stackBytes = align(stackBytes, t.Alignment)
+		if reason := checkLayout(t); reason != "" {
+			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, reason)
+		}
+		stackBytes = align(stackBytes, typeAlign(t))
 		stackBytes += align(t.Size, 8)
 	}
 	cif.StackBytes = stackBytes
@@ -135,16 +143,41 @@ func callInterfaceForCall(cif *types.CallInterface) (*types.CallInterface, error
 		return nil, types.ErrUnsupportedArchitecture
 	}
 	prepared := *cif
-	if prepared.Convention == types.DefaultCall {
-		prepared.Convention = types.DefaultConvention()
-	}
+	prepared.Convention = resolveConvention(prepared.Convention)
 	prepared.Flags = arch.Registry.Classifier.ClassifyReturn(ret, prepared.Convention)
 	return &prepared, nil
+}
+
+// resolveConvention maps DefaultCall to the platform's convention. On Windows
+// it also maps UnixCallingConvention, which types.CDecl is, to the Win64
+// convention: Windows has one C calling convention and its call path always
+// uses it, so classifying a call by System V rules there counted the wrong
+// argument slots, returned structs the wrong way and left out the shadow space.
+func resolveConvention(c types.CallingConvention) types.CallingConvention {
+	if c == types.DefaultCall || (runtime.GOOS == "windows" && c == types.UnixCallingConvention) {
+		return types.DefaultConvention()
+	}
+	return c
 }
 
 // checkStackSlots is the generic argument-count check: it counts the
 // registers each argument needs and the 8-byte stack slots that overflow.
 func checkStackSlots(cif *types.CallInterface) error {
+	if cif.Convention == types.WindowsCallingConvention || cif.Convention == types.GnuWindowsCallingConvention {
+		// Win64 gives every argument exactly one slot (a struct that is not
+		// 1, 2, 4 or 8 bytes goes by reference), whatever its class, and a
+		// struct result through a hidden pointer takes one more. Counting
+		// registers by class, as below, got this wrong both ways.
+		slots := len(cif.ArgTypes)
+		if cif.Flags&types.ReturnViaPointer != 0 {
+			slots++
+		}
+		if limit := maxGPRegisters(cif.Convention) + maxStackSlots(cif.Convention); slots > limit {
+			return fmt.Errorf("%w: %d argument slots, platform supports %d",
+				ErrTooManyArguments, slots, limit)
+		}
+		return nil
+	}
 	var gprCount, sseCount int
 	maxGPR, maxSSE := maxGPRegisters(cif.Convention), maxSSERegisters(cif.Convention)
 	maxStack := maxStackSlots(cif.Convention)
@@ -204,6 +237,9 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 	t.Alignment = 0
 
 	for i, member := range t.Members {
+		if member == nil {
+			return newInvalidTypeAtIndexError("structMember", 0, i, "struct member is nil")
+		}
 		if member.Size == 0 && member.Kind == types.StructType {
 			if err := initializeCompositeType(member); err != nil {
 				return fmt.Errorf("struct member at index %d: %w", i, err)
@@ -213,12 +249,10 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 			return newInvalidTypeAtIndexError("structMember", int(member.Kind), i, "unsupported type kind")
 		}
 
-		t.Size = align(t.Size, member.Alignment)
+		a := typeAlign(member)
+		t.Size = align(t.Size, a)
 		t.Size += member.Size
-
-		if member.Alignment > t.Alignment {
-			t.Alignment = member.Alignment
-		}
+		t.Alignment = max(t.Alignment, a)
 	}
 
 	t.Size = align(t.Size, t.Alignment)
@@ -238,9 +272,99 @@ func isValidType(t *types.TypeDescriptor) bool {
 	}
 }
 
-// align aligns value to specified boundary
+// maxTypeSize bounds the size of one type descriptor. It keeps the layout
+// arithmetic (sizes, offsets, stack bytes) far from uintptr overflow; no C
+// value passed by value comes anywhere near it.
+const maxTypeSize = 1 << 30
+
+// checkLayout returns why t's size or alignment cannot describe a C type, or
+// "" when they can: an alignment is 0 (not given) or a power of two, a size
+// is at most maxTypeSize, and a struct is at least as large as its members
+// laid out at their alignments. Descriptors filled in by hand skip
+// initializeCompositeType, so without this an odd alignment, or a size that
+// wraps, reached the layout code (align() assumes a power of two).
+func checkLayout(t *types.TypeDescriptor) string {
+	if t.Kind == types.VoidType {
+		return ""
+	}
+	if t.Size > maxTypeSize {
+		return "size exceeds 1 GiB"
+	}
+	// Alignment 0 means "not given": callers and the arm64 layout code rely
+	// on it, and the layout code uses the kind's natural alignment instead.
+	if t.Alignment&(t.Alignment-1) != 0 {
+		return "alignment must be a power of two"
+	}
+	if t.Kind != types.StructType {
+		return ""
+	}
+	var end uintptr
+	for _, m := range t.Members {
+		if m == nil {
+			return "struct member is nil"
+		}
+		if reason := checkLayout(m); reason != "" {
+			return "struct member: " + reason
+		}
+		a := typeAlign(m)
+		if t.Alignment > 0 && t.Alignment < a {
+			// The struct's own alignment caps its members', as
+			// #pragma pack(n) does: the README's packed {char; int32_t},
+			// {Size 5, Alignment 1} with the predefined descriptors, is valid.
+			a = t.Alignment
+		}
+		end = align(end, a)
+		end += m.Size
+		if end > maxTypeSize {
+			return "struct members exceed 1 GiB"
+		}
+	}
+	if end > t.Size {
+		return "struct size is smaller than its members"
+	}
+	return ""
+}
+
+// align rounds value up to a multiple of alignment, a power of two; an
+// alignment of 0 leaves value as it is.
 func align(value, alignment uintptr) uintptr {
+	if alignment == 0 {
+		return value
+	}
 	return (value + alignment - 1) &^ (alignment - 1)
+}
+
+// typeAlign is t's alignment, or the natural alignment of its kind when
+// Alignment is 0 ("not given"), as C would lay it out.
+func typeAlign(t *types.TypeDescriptor) uintptr {
+	if t.Alignment > 0 {
+		return t.Alignment
+	}
+	return naturalAlign(t)
+}
+
+// naturalAlign is the alignment C gives a value of t's kind. The kind
+// decides, not the size: a member of a scalar kind may stand for an array of
+// it (uint8_t data[7] as a 7-byte UInt8Type). A struct takes its largest
+// member's.
+func naturalAlign(t *types.TypeDescriptor) uintptr {
+	switch t.Kind {
+	case types.UInt16Type, types.SInt16Type:
+		return 2
+	case types.IntType, types.UInt32Type, types.SInt32Type, types.FloatType:
+		return 4
+	case types.UInt64Type, types.SInt64Type, types.DoubleType, types.PointerType:
+		return 8
+	case types.StructType:
+		a := uintptr(1)
+		for _, m := range t.Members {
+			if m != nil {
+				a = max(a, typeAlign(m))
+			}
+		}
+		return a
+	}
+	return 1
 }
 
 // maxGPRegisters returns max general purpose registers for the calling convention.
@@ -269,9 +393,15 @@ func maxSSERegisters(convention types.CallingConvention) int {
 
 // maxStackSlots returns the maximum number of additional stack argument slots
 // supported by the platform-specific syscall layer. Only architectures
-// without an arch.StackLayout use it: Windows amd64 (4 register slots + 9
+// without an arch.StackLayout use it: Windows amd64 (4 register slots + 38
 // stack slots, internal/arch/amd64/call_windows.go). System V amd64 and arm64
 // compute their exact stack size instead.
 func maxStackSlots(convention types.CallingConvention) int {
+	if convention == types.WindowsCallingConvention || convention == types.GnuWindowsCallingConvention {
+		// The Windows amd64 path passes every slot to syscall.SyscallN, which
+		// takes 42 arguments on Go 1.25 and 1.26: 4 in registers, 38 on the
+		// stack (internal/arch/amd64 maxWindowsSlots).
+		return 42 - 4
+	}
 	return 9
 }

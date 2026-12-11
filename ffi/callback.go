@@ -1,4 +1,4 @@
-//go:build (linux || darwin || freebsd) && amd64 && !android
+//go:build (linux || darwin || freebsd || netbsd) && amd64 && !android
 
 // Callback support (Unix amd64): Go function registration as C callbacks using
 // pre-compiled assembly trampolines. Not a package comment — the package

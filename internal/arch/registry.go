@@ -7,9 +7,9 @@ import (
 )
 
 // FunctionCaller defines the contract for function execution.
-// Execute always captures C errno inside the assembly trampoline immediately
-// after the C function returns. On platforms without errno support (Windows),
-// errnoFn is 0 and the returned cerrno is always 0.
+// Execute captures C errno inside the assembly trampoline immediately after
+// the C function returns. On Windows errnoFn is 0: Windows amd64 returns the
+// thread's last-error value (GetLastError) as cerrno, Windows arm64 returns 0.
 type FunctionCaller interface {
 	Execute(cif *types.CallInterface, fn unsafe.Pointer, rvalue unsafe.Pointer, avalue []unsafe.Pointer, errnoFn uintptr) (cerrno uintptr, err error)
 }
