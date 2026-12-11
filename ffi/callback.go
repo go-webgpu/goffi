@@ -37,7 +37,8 @@ var callbacks struct {
 // and takes no lock.
 type callbackEntry struct {
 	fn         reflect.Value
-	stackWords int // stack words of the arguments
+	fast       callbackFast // direct call for a fast-path signature, else nil
+	stackWords int          // stack words of the arguments
 	args       []callbackArg
 }
 
@@ -94,6 +95,12 @@ type callbackArgs struct {
 // that C code can call. The pointer is obtained from the assembly trampoline table
 // and is guaranteed to be valid for the program lifetime.
 func NewCallback(fn any) uintptr {
+	return newCallback(fn, true)
+}
+
+// newCallback is NewCallback; with fast false the callback takes the reflect
+// path even when its signature has a fast path (the tests compare the two).
+func newCallback(fn any, fast bool) uintptr {
 	if fn == nil {
 		panic("ffi: callback function must not be nil")
 	}
@@ -120,6 +127,9 @@ func NewCallback(fn any) uintptr {
 	for i := range e.args {
 		t := typ.In(i)
 		e.args[i] = callbackArg{typ: t, kind: t.Kind(), p: placeCallbackArg(&alloc, t)}
+	}
+	if fast && fastPlacementMatches(e.args) {
+		e.fast = newFastCallback(fn, typ)
 	}
 
 	idx := callbacks.count
@@ -227,6 +237,10 @@ func callbackWrap(a *callbackArgs) {
 	// was handed out; an atomic load (a plain MOV on amd64) replaces the
 	// global mutex every invocation used to take.
 	e := callbacks.entries[a.index].Load()
+	if e.fast != nil {
+		e.fast(a)
+		return
+	}
 	fn := e.fn
 
 	// Argument block layout (System V AMD64 ABI):
@@ -357,6 +371,36 @@ const (
 	// the signature declares.
 	callbackMaxStackWords = archamd64.MaxStackBytes / 8
 )
+
+// fastPlacementMatches reports whether every argument is where the fast paths
+// (callback_fastpath.go) read it: float argument j in frame word j, integer
+// argument i in frame word fastInt0+i, within fastFrame. The fast-path
+// signatures all are; checking it against the allocator's answer keeps the
+// two from drifting apart.
+func fastPlacementMatches(args []callbackArg) bool {
+	var ints, floats int
+	for i := range args {
+		p := &args[i].p
+		got, want := p.idx[0], 0
+		if p.onStack {
+			got = p.first
+		}
+		switch args[i].kind {
+		case reflect.Struct:
+			return false
+		case reflect.Float32, reflect.Float64:
+			want = floats
+			floats++
+		default:
+			want = fastInt0 + ints
+			ints++
+		}
+		if got != want || got >= len(fastFrame{}) {
+			return false
+		}
+	}
+	return true
+}
 
 // callbackStructClasses classifies a struct argument like the call path does
 // (internal/arch/amd64/layout_sysv.go): n eightbytes of the given classes, or

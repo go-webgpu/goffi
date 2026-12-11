@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdarg.h>
+#include <string.h>
 
 // Scalar float returns use XMM0 on Windows AMD64. Keep a pointer argument so
 // the end-to-end tests exercise the same call shape as pointer-based native APIs.
@@ -490,4 +491,65 @@ float cb_call_nested_f32x4(float (*f)(struct quad_f32)) {
 void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
+}
+
+// Universal callers for the callback fast-path tests. f is called with eight
+// integer words and eight doubles given as raw bits. Integer and float
+// arguments use separate register sequences (System V, AAPCS64 and Apple
+// arm64 alike), so a callback of at most 8 integer and 8 float scalar
+// arguments, in any order, finds each of its arguments where its own
+// prototype says; on amd64 the seventh and eighth integers are on the stack.
+// The Go test chooses every bit of every word, including the bits above a
+// narrow argument. One caller returns the integer return register, the other
+// the float one.
+typedef uint64_t (*fp_int_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                              uint64_t, uint64_t, double, double, double, double, double,
+                              double, double, double);
+typedef double (*fp_flt_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                            uint64_t, uint64_t, double, double, double, double, double,
+                            double, double, double);
+
+uint64_t cb_fp_call_int(void *f, const uint64_t *i, const uint64_t *dbits) {
+    double d[8];
+    memcpy(d, dbits, sizeof d);
+    return ((fp_int_fn)f)(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7],
+                          d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+}
+
+uint64_t cb_fp_call_flt(void *f, const uint64_t *i, const uint64_t *dbits) {
+    double d[8], r;
+    uint64_t bits;
+    memcpy(d, dbits, sizeof d);
+    r = ((fp_flt_fn)f)(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7],
+                       d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+    memcpy(&bits, &r, sizeof bits);
+    return bits;
+}
+
+// Calls f(a, b) n times and returns the sum of the results: the loop of a C
+// library invoking a callback, for the benchmarks.
+uint64_t cb_fp_loop2(uint64_t (*f)(uint64_t, uint64_t), uint64_t n) {
+    uint64_t sum = 0;
+    for (uint64_t k = 0; k < n; k++) {
+        sum += f(k, 2);
+    }
+    return sum;
+}
+
+// Calls f(depth) and adds one: a callback that calls this again with its own
+// address and depth-1 nests C and Go frames (reentrancy).
+uint64_t cb_fp_reenter(uint64_t (*f)(uint64_t), uint64_t depth) {
+    return f(depth) + 1;
+}
+
+// The same loop for a callback of any register-only signature (see
+// cb_fp_call_int): every call passes eight integer words and eight doubles.
+uint64_t cb_fp_loop(void *f, uint64_t n) {
+    static uint64_t target[2];
+    uint64_t sum = 0;
+    for (uint64_t k = 0; k < n; k++) {
+        sum += ((fp_int_fn)f)((uint64_t)&target[0], (uint64_t)&target[1], 3, 4, 5, 6, 7, 8,
+                              1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5);
+    }
+    return sum;
 }
