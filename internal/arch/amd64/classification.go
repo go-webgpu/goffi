@@ -127,8 +127,10 @@ func classifyEightbyte(t *types.TypeDescriptor, startOff, endOff uintptr) bool {
 // walkScalarMembers calls fn with the offset (from base) of every non-struct
 // member of struct t, nested structs included, in layout order, until fn
 // returns false. Offsets follow each member's alignment, or its natural
-// alignment when Alignment is 0, as in C. It returns false when fn stopped
-// the walk.
+// alignment when Alignment is 0, capped at the struct's own alignment when
+// that is given, as in C. A scalar member whose size is a multiple of its
+// kind's is an array, and fn sees each element. It returns false when fn
+// stopped the walk.
 func walkScalarMembers(t *types.TypeDescriptor, base uintptr, fn func(off uintptr, m *types.TypeDescriptor) bool) bool {
 	var offset uintptr
 	for _, m := range t.Members {
@@ -136,10 +138,26 @@ func walkScalarMembers(t *types.TypeDescriptor, base uintptr, fn func(off uintpt
 			continue
 		}
 		a := memberAlign(m)
+		if t.Alignment > 0 && t.Alignment < a {
+			// The struct's own alignment caps its members', as
+			// #pragma pack(n) and __attribute__((packed)) do: a packed
+			// {char; int32_t} given as {Size 5, Alignment 1} has the
+			// int32_t at offset 1.
+			a = t.Alignment
+		}
 		offset = (offset + a - 1) &^ (a - 1)
 		if m.Kind == types.StructType {
 			if !walkScalarMembers(m, base+offset, fn) {
 				return false
+			}
+		} else if k := naturalAlign(m); m.Size > k && m.Size%k == 0 {
+			// A scalar member larger than its kind stands for an array of
+			// it (float v[4] as a 16-byte FloatType): each element counts,
+			// so a float in the second eightbyte makes it SSE.
+			for e := uintptr(0); e < m.Size; e += k {
+				if !fn(base+offset+e, m) {
+					return false
+				}
 			}
 		} else if !fn(base+offset, m) {
 			return false
