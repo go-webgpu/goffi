@@ -86,15 +86,9 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 // (descriptors have no array kind; goffi follows clang). A descriptor with a
 // size but no members cannot be checked and is classified by size alone.
 func sysvHasUnalignedMember(t *types.TypeDescriptor) bool {
-	unaligned := false
-	walkScalarMembers(t, 0, func(off uintptr, m *types.TypeDescriptor) bool {
-		if off%naturalAlign(m) != 0 {
-			unaligned = true
-			return false
-		}
-		return true
-	})
-	return unaligned
+	s := sysvStruct{limit: t.Size}
+	s.walk(t, 0)
+	return s.unaligned
 }
 
 // sysvMemoryClass reports whether struct t has class MEMORY under System V
@@ -108,30 +102,36 @@ func sysvMemoryClass(t *types.TypeDescriptor) bool {
 // is a float or double (System V AMD64 ABI §3.2.3: the classes of all fields
 // in an eightbyte are merged and INTEGER wins; libffi classify_argument walks
 // nested structs the same way). An eightbyte with no member is not SSE.
+// startOff is a multiple of 8 and endOff at most startOff+8; only the first
+// two eightbytes can be SSE, as a larger struct is MEMORY.
 func classifyEightbyte(t *types.TypeDescriptor, startOff, endOff uintptr) bool {
-	hasField, allFloat := false, true
-	walkScalarMembers(t, 0, func(off uintptr, m *types.TypeDescriptor) bool {
-		if off < startOff || off >= endOff {
-			return true
-		}
-		hasField = true
-		if m.Kind != types.FloatType && m.Kind != types.DoubleType {
-			allFloat = false
-			return false
-		}
-		return true
-	})
-	return hasField && allFloat
+	eb := startOff / 8
+	if eb >= 2 {
+		return false
+	}
+	s := sysvStruct{limit: endOff}
+	s.walk(t, 0)
+	return s.field[eb] && !s.integer[eb]
 }
 
-// walkScalarMembers calls fn with the offset (from base) of every non-struct
-// member of struct t, nested structs included, in layout order, until fn
-// returns false. Offsets follow each member's alignment, or its natural
+// sysvStruct is what one walk over the scalar members of a struct finds:
+// whether a member is unaligned, which makes the struct MEMORY class, and for
+// each of the first two eightbytes whether a member starts in it and whether
+// one of those is not a float or double. The call path walks every struct
+// argument on every call, so the walk takes no closures and does no work per
+// array element.
+type sysvStruct struct {
+	limit     uintptr // members that start at or past limit are not counted
+	unaligned bool
+	field     [2]bool // a member starts in the eightbyte
+	integer   [2]bool // a member that is not float or double starts in it
+}
+
+// walk visits the non-struct members of struct t, placed at base, nested
+// structs included. Offsets follow each member's alignment, or its natural
 // alignment when Alignment is 0, capped at the struct's own alignment when
-// that is given, as in C. A scalar member whose size is a multiple of its
-// kind's is an array, and fn sees each element. It returns false when fn
-// stopped the walk.
-func walkScalarMembers(t *types.TypeDescriptor, base uintptr, fn func(off uintptr, m *types.TypeDescriptor) bool) bool {
+// that is given, as in C and as PrepareCallInterface lays the struct out.
+func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
 	var offset uintptr
 	for _, m := range t.Members {
 		if m == nil {
@@ -146,25 +146,54 @@ func walkScalarMembers(t *types.TypeDescriptor, base uintptr, fn func(off uintpt
 			a = t.Alignment
 		}
 		offset = (offset + a - 1) &^ (a - 1)
-		if m.Kind == types.StructType {
-			if !walkScalarMembers(m, base+offset, fn) {
-				return false
+		off := base + offset
+		switch k := scalarAlign(m.Kind); {
+		case m.Kind == types.StructType:
+			s.walk(m, off)
+		case m.Size > k && m.Size%k == 0:
+			s.array(m, off, k)
+		default:
+			// One scalar, the common case, kept free of calls.
+			if off%k != 0 {
+				s.unaligned = true
 			}
-		} else if k := naturalAlign(m); m.Size > k && m.Size%k == 0 {
-			// A scalar member larger than its kind stands for an array of
-			// it (float v[4] as a 16-byte FloatType): each element counts,
-			// so a float in the second eightbyte makes it SSE.
-			for e := uintptr(0); e < m.Size; e += k {
-				if !fn(base+offset+e, m) {
-					return false
+			if eb := off / 8; off < s.limit && eb < 2 {
+				s.field[eb] = true
+				if m.Kind != types.FloatType && m.Kind != types.DoubleType {
+					s.integer[eb] = true
 				}
 			}
-		} else if !fn(base+offset, m) {
-			return false
 		}
 		offset += m.Size
 	}
-	return true
+}
+
+// array records the non-struct member m at off whose size is a multiple of
+// its kind's, and larger: it stands for an array of it (float v[4] as a
+// 16-byte FloatType), each element starting where the previous one ends, and
+// a float in the second eightbyte makes that eightbyte SSE. The elements are
+// counted by range rather than one by one, so the cost does not depend on
+// the member's size, and a descriptor that declares a huge member is
+// classified at once.
+func (s *sysvStruct) array(m *types.TypeDescriptor, off, k uintptr) {
+	// Every element is aligned if the first one is: they are k bytes apart.
+	if off%k != 0 {
+		s.unaligned = true
+	}
+	if off >= s.limit {
+		return
+	}
+	last := off + (s.limit-1-off)/k*k // start of the last element before limit
+	if m.Size-k < s.limit-off {
+		last = off + m.Size - k
+	}
+	integer := m.Kind != types.FloatType && m.Kind != types.DoubleType
+	for eb := off / 8; eb <= last/8 && eb < 2; eb++ {
+		s.field[eb] = true
+		if integer {
+			s.integer[eb] = true
+		}
+	}
 }
 
 // classifyArgumentAMD64 for x86_64
@@ -206,14 +235,7 @@ func classifyArgumentAMD64(t *types.TypeDescriptor, abi types.CallingConvention)
 // 7-byte UInt8Type), whose alignment is the element's. A struct takes the
 // largest alignment of its members.
 func naturalAlign(t *types.TypeDescriptor) uintptr {
-	switch t.Kind {
-	case types.UInt16Type, types.SInt16Type:
-		return 2
-	case types.IntType, types.UInt32Type, types.SInt32Type, types.FloatType:
-		return 4
-	case types.UInt64Type, types.SInt64Type, types.DoubleType, types.PointerType:
-		return 8
-	case types.StructType:
+	if t.Kind == types.StructType {
 		a := uintptr(1)
 		for _, m := range t.Members {
 			if m != nil {
@@ -221,6 +243,33 @@ func naturalAlign(t *types.TypeDescriptor) uintptr {
 			}
 		}
 		return a
+	}
+	return scalarAlign(t.Kind)
+}
+
+// scalarAligns is the natural alignment of each scalar kind, indexed by kind.
+var scalarAligns = [...]uint8{
+	types.VoidType:    1,
+	types.IntType:     4,
+	types.FloatType:   4,
+	types.DoubleType:  8,
+	types.UInt8Type:   1,
+	types.SInt8Type:   1,
+	types.UInt16Type:  2,
+	types.SInt16Type:  2,
+	types.UInt32Type:  4,
+	types.SInt32Type:  4,
+	types.UInt64Type:  8,
+	types.SInt64Type:  8,
+	types.StructType:  1,
+	types.PointerType: 8,
+}
+
+// scalarAlign is the natural alignment of a value of scalar kind k, and 1 for
+// a kind it does not know.
+func scalarAlign(k types.TypeKind) uintptr {
+	if uint(k) < uint(len(scalarAligns)) {
+		return uintptr(scalarAligns[k])
 	}
 	return 1
 }
