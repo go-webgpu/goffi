@@ -24,6 +24,14 @@ int64_t nat_take_tagged(int64_t a, struct tagged s, int64_t b) { return a*100000
 int64_t nat_take_ci(int64_t a, struct ci s, int64_t b) { return a*1000000 + s.c*1000 + s.i*10 + b; }
 int64_t nat_take_i3c(int64_t a, struct i3c s, int64_t b) { return a*1000000 + s.id*1000 + s.rgb[2]*10 + b; }
 struct tagged nat_ret_tagged(int64_t seed) { struct tagged s = { (uint8_t)seed, {1,2,3,4,5,6,(uint8_t)(seed+1)} }; return s; }
+struct __attribute__((packed)) pci { int8_t c; int32_t i; };  /* 5 bytes, int32 at 1: MEMORY class */
+int64_t nat_take_pci(int64_t a, struct pci s, int64_t b) { return a*1000000 + s.c*1000 + s.i*10 + b; }
+struct pci nat_ret_pci(int64_t a, int64_t seed) { struct pci s = { (int8_t)a, (int32_t)seed }; return s; }
+struct f4 { float v[4]; };    /* SSE, SSE */
+struct d2 { double v[2]; };   /* SSE, SSE */
+double nat_sum_f4(struct f4 s) { return s.v[0] + s.v[1] + s.v[2] + s.v[3]; }
+double nat_sum_d2(struct d2 s) { return s.v[0] + s.v[1]; }
+struct f4 nat_ret_f4(void) { struct f4 s = { {1, 2, 3, 4} }; return s; }
 `
 
 func naturalLayoutLib(t *testing.T) unsafe.Pointer {
@@ -132,5 +140,93 @@ func TestPackedCheck_MemberAlignmentZeroIsNatural(t *testing.T) {
 	want := int64(7*1000000 + 5*1000 + 6*10 + 8)
 	if got := naturalLayoutTake(t, lib, "nat_take_ci", td, unsafe.Pointer(&v)); got != want {
 		t.Errorf("nat_take_ci = %d, want %d", got, want)
+	}
+}
+
+// The form the README gives for packed structs: Size and Alignment set on the
+// struct, members left as the predefined descriptors. The struct's Alignment
+// of 1 caps its members', so the int32 is at offset 1 and the struct is
+// MEMORY class, as gcc passes and returns it.
+func TestPackedCheck_StructAlignmentCapsMembers(t *testing.T) {
+	lib := naturalLayoutLib(t)
+	td := &types.TypeDescriptor{Kind: types.StructType, Size: 5, Alignment: 1, Members: []*types.TypeDescriptor{
+		types.SInt8TypeDescriptor,
+		types.SInt32TypeDescriptor,
+	}}
+	v := [5]byte{5, 6, 0, 0, 0} // c = 5, i = 6 at offset 1
+	want := int64(7*1000000 + 5*1000 + 6*10 + 8)
+	if got := naturalLayoutTake(t, lib, "nat_take_pci", td, unsafe.Pointer(&v)); got != want {
+		t.Errorf("nat_take_pci = %d, want %d", got, want)
+	}
+
+	fn, err := GetSymbol(lib, "nat_ret_pci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, td,
+		[]*types.TypeDescriptor{types.SInt64TypeDescriptor, types.SInt64TypeDescriptor}); err != nil {
+		t.Fatal(err)
+	}
+	a, seed := int64(3), int64(0x01020304)
+	var out [8]byte // 5 bytes of result and 3 guard bytes
+	out[5], out[6], out[7] = 0xAA, 0xAA, 0xAA
+	if _, err := CallFunction(&cif, fn, unsafe.Pointer(&out),
+		[]unsafe.Pointer{unsafe.Pointer(&a), unsafe.Pointer(&seed)}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [8]byte{3, 4, 3, 2, 1, 0xAA, 0xAA, 0xAA}; out != want {
+		t.Errorf("nat_ret_pci(3, 0x01020304) = % x, want % x", out, want)
+	}
+}
+
+// A float or double array written as one member of that kind with the
+// array's size: struct { float v[4]; } as one 16-byte FloatType. Both
+// eightbytes hold floats, so both are SSE.
+func TestPackedCheck_FloatArrayMemberIsSSE(t *testing.T) {
+	lib := naturalLayoutLib(t)
+	call := func(name string, td *types.TypeDescriptor, arg unsafe.Pointer) float64 {
+		t.Helper()
+		fn, err := GetSymbol(lib, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cif types.CallInterface
+		if err := PrepareCallInterface(&cif, types.DefaultCall, types.DoubleTypeDescriptor, []*types.TypeDescriptor{td}); err != nil {
+			t.Fatal(err)
+		}
+		var r float64
+		if _, err := CallFunction(&cif, fn, unsafe.Pointer(&r), []unsafe.Pointer{arg}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	f4 := &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 4,
+		Members: []*types.TypeDescriptor{{Kind: types.FloatType, Size: 16, Alignment: 4}}}
+	d2 := &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 8,
+		Members: []*types.TypeDescriptor{{Kind: types.DoubleType, Size: 16, Alignment: 8}}}
+	fv := [4]float32{1, 2, 3, 4}
+	if got := call("nat_sum_f4", f4, unsafe.Pointer(&fv)); got != 10 {
+		t.Errorf("nat_sum_f4({1,2,3,4}) = %v, want 10", got)
+	}
+	dv := [2]float64{1.5, 2.5}
+	if got := call("nat_sum_d2", d2, unsafe.Pointer(&dv)); got != 4 {
+		t.Errorf("nat_sum_d2({1.5,2.5}) = %v, want 4", got)
+	}
+
+	fn, err := GetSymbol(lib, "nat_ret_f4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, f4, nil); err != nil {
+		t.Fatal(err)
+	}
+	var out [4]float32
+	if _, err := CallFunction(&cif, fn, unsafe.Pointer(&out), nil); err != nil {
+		t.Fatal(err)
+	}
+	if out != [4]float32{1, 2, 3, 4} {
+		t.Errorf("nat_ret_f4() = %v, want [1 2 3 4]", out)
 	}
 }
