@@ -1,4 +1,4 @@
-//go:build arm64 && (linux || darwin || windows || freebsd)
+//go:build arm64 && (linux || darwin || windows || freebsd || netbsd)
 
 // AAPCS64 ABI implementation (Linux, macOS, Windows, FreeBSD on ARM64)
 // All ARM64 platforms use the same AAPCS64 calling convention for non-variadic
@@ -16,6 +16,12 @@ import (
 	gosyscall "github.com/go-webgpu/goffi/internal/syscall"
 	"github.com/go-webgpu/goffi/types"
 )
+
+// maxArgBytes bounds the size of one argument, as ffi.PrepareCallInterface
+// does. A CallInterface filled in by hand skips that check; without this a
+// size near the top of uintptr wraps the stack arithmetic, and a
+// by-reference copy makes make panic.
+const maxArgBytes = 1 << 30
 
 // maxStackArgs is the number of 8-byte stack words the call trampoline copies.
 const maxStackArgs = 7
@@ -51,6 +57,10 @@ func (i *Implementation) Execute(
 
 	placer := newArgPlacer(cif, runtime.GOOS)
 	for idx, t := range cif.ArgTypes {
+		if t.Size > maxArgBytes {
+			return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes the arm64 call path supports",
+				t.Size, uintptr(maxArgBytes))
+		}
 		loc, err := placer.next(idx)
 		if err != nil {
 			return 0, err

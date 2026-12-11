@@ -318,3 +318,29 @@ func TestIsHomogeneousFloatAggregate(t *testing.T) {
 		})
 	}
 }
+
+// A float or double array written as one member of that kind with the
+// array's size (float v[4] as a 16-byte FloatType) is an HFA of its
+// elements. Each element used to count as one, so struct { float v[4]; }
+// went in one V register instead of four.
+func TestHFA_ArrayMemberCountsElements(t *testing.T) {
+	cases := []struct {
+		name  string
+		m     *types.TypeDescriptor
+		hfa   bool
+		count int
+	}{
+		{"float[4]", &types.TypeDescriptor{Kind: types.FloatType, Size: 16, Alignment: 4}, true, 4},
+		{"double[2]", &types.TypeDescriptor{Kind: types.DoubleType, Size: 16, Alignment: 8}, true, 2},
+		{"float[5]", &types.TypeDescriptor{Kind: types.FloatType, Size: 20, Alignment: 4}, false, 0},
+		{"float", types.FloatTypeDescriptor, true, 1},
+	}
+	for _, c := range cases {
+		st := &types.TypeDescriptor{Kind: types.StructType, Size: c.m.Size, Alignment: c.m.Alignment,
+			Members: []*types.TypeDescriptor{c.m}}
+		hfa, n, _ := isHomogeneousFloatAggregate(st)
+		if hfa != c.hfa || (hfa && n != c.count) {
+			t.Errorf("%s: isHomogeneousFloatAggregate = %v, %d; want %v, %d", c.name, hfa, n, c.hfa, c.count)
+		}
+	}
+}
