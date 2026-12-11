@@ -109,7 +109,7 @@ func sysvClasses(t *types.TypeDescriptor) (sse [2]bool, n int, memory bool) {
 		if s.unaligned {
 			return sse, 0, true
 		}
-		n = int((t.Size + 7) / 8)
+		n = s.eightbytes(t.Size)
 		for i := range n {
 			sse[i] = s.field[i] && !s.integer[i]
 		}
