@@ -68,7 +68,7 @@ func prepareCallInterfaceCore(
 		if reason := checkLayout(t); reason != "" {
 			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, reason)
 		}
-		stackBytes = align(stackBytes, t.Alignment)
+		stackBytes = align(stackBytes, typeAlign(t))
 		stackBytes += align(t.Size, 8)
 	}
 	cif.StackBytes = stackBytes
@@ -210,6 +210,9 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 	t.Alignment = 0
 
 	for i, member := range t.Members {
+		if member == nil {
+			return newInvalidTypeAtIndexError("structMember", 0, i, "struct member is nil")
+		}
 		if member.Size == 0 && member.Kind == types.StructType {
 			if err := initializeCompositeType(member); err != nil {
 				return fmt.Errorf("struct member at index %d: %w", i, err)
@@ -219,12 +222,10 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 			return newInvalidTypeAtIndexError("structMember", int(member.Kind), i, "unsupported type kind")
 		}
 
-		t.Size = align(t.Size, member.Alignment)
+		a := typeAlign(member)
+		t.Size = align(t.Size, a)
 		t.Size += member.Size
-
-		if member.Alignment > t.Alignment {
-			t.Alignment = member.Alignment
-		}
+		t.Alignment = max(t.Alignment, a)
 	}
 
 	t.Size = align(t.Size, t.Alignment)
@@ -263,7 +264,7 @@ func checkLayout(t *types.TypeDescriptor) string {
 		return "size exceeds 1 GiB"
 	}
 	// Alignment 0 means "not given": callers and the arm64 layout code rely
-	// on it, and the layout code treats it as 1.
+	// on it, and the layout code uses the kind's natural alignment instead.
 	if t.Alignment&(t.Alignment-1) != 0 {
 		return "alignment must be a power of two"
 	}
@@ -278,9 +279,7 @@ func checkLayout(t *types.TypeDescriptor) string {
 		if reason := checkLayout(m); reason != "" {
 			return "struct member: " + reason
 		}
-		if m.Alignment > 0 {
-			end = align(end, m.Alignment)
-		}
+		end = align(end, typeAlign(m))
 		end += m.Size
 		if end > maxTypeSize {
 			return "struct members exceed 1 GiB"
@@ -292,9 +291,46 @@ func checkLayout(t *types.TypeDescriptor) string {
 	return ""
 }
 
-// align aligns value to specified boundary
+// align rounds value up to a multiple of alignment, a power of two; an
+// alignment of 0 leaves value as it is.
 func align(value, alignment uintptr) uintptr {
+	if alignment == 0 {
+		return value
+	}
 	return (value + alignment - 1) &^ (alignment - 1)
+}
+
+// typeAlign is t's alignment, or the natural alignment of its kind when
+// Alignment is 0 ("not given"), as C would lay it out.
+func typeAlign(t *types.TypeDescriptor) uintptr {
+	if t.Alignment > 0 {
+		return t.Alignment
+	}
+	return naturalAlign(t)
+}
+
+// naturalAlign is the alignment C gives a value of t's kind. The kind
+// decides, not the size: a member of a scalar kind may stand for an array of
+// it (uint8_t data[7] as a 7-byte UInt8Type). A struct takes its largest
+// member's.
+func naturalAlign(t *types.TypeDescriptor) uintptr {
+	switch t.Kind {
+	case types.UInt16Type, types.SInt16Type:
+		return 2
+	case types.IntType, types.UInt32Type, types.SInt32Type, types.FloatType:
+		return 4
+	case types.UInt64Type, types.SInt64Type, types.DoubleType, types.PointerType:
+		return 8
+	case types.StructType:
+		a := uintptr(1)
+		for _, m := range t.Members {
+			if m != nil {
+				a = max(a, typeAlign(m))
+			}
+		}
+		return a
+	}
+	return 1
 }
 
 // maxGPRegisters returns max general purpose registers for the calling convention.
