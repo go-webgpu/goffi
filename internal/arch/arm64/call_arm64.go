@@ -17,9 +17,11 @@ import (
 	"github.com/go-webgpu/goffi/types"
 )
 
-// maxByRefBytes bounds the copy of a by-reference composite argument; it
-// matches the type-size limit of ffi.PrepareCallInterface.
-const maxByRefBytes = 1 << 30
+// maxArgBytes bounds the size of one argument, as ffi.PrepareCallInterface
+// does. A CallInterface filled in by hand skips that check; without this a
+// size near the top of uintptr wraps the stack arithmetic, and a
+// by-reference copy makes make panic.
+const maxArgBytes = 1 << 30
 
 // maxStackArgs is the number of 8-byte stack words the call trampoline copies.
 const maxStackArgs = 7
@@ -55,6 +57,10 @@ func (i *Implementation) Execute(
 
 	placer := newArgPlacer(cif, runtime.GOOS)
 	for idx, t := range cif.ArgTypes {
+		if t.Size > maxArgBytes {
+			return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes the arm64 call path supports",
+				t.Size, uintptr(maxArgBytes))
+		}
 		loc, err := placer.next(idx)
 		if err != nil {
 			return 0, err
@@ -74,12 +80,6 @@ func (i *Implementation) Execute(
 			// A composite larger than 16 bytes is passed as a pointer to a
 			// copy owned by the caller, so the callee may modify it without
 			// touching the Go value. The copy is pinned for the call.
-			// PrepareCallInterface caps sizes at 1 GiB; a CallInterface
-			// filled in by hand skips that check, and make would panic.
-			if t.Size > maxByRefBytes {
-				return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes the arm64 call path copies",
-					t.Size, uintptr(maxByRefBytes))
-			}
 			cp := make([]byte, t.Size)
 			copy(cp, unsafe.Slice((*byte)(val), t.Size))
 			pinner.Pin(&cp[0])

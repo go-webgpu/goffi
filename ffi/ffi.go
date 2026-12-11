@@ -348,6 +348,12 @@ func CallFunctionContext(
 	// callee itself, so it needs memory even when the caller discards the
 	// result; libffi's ffi_call allocates it the same way.
 	if rvalue == nil && call.Flags&types.ReturnViaPointer != 0 {
+		// PrepareCallInterface caps sizes at 1 GiB; a CallInterface filled
+		// in by hand skips that check, and make would panic.
+		if call.ReturnType.Size > maxTypeSize {
+			return 0, &TypeValidationError{TypeName: "returnType", Kind: int(call.ReturnType.Kind),
+				Reason: "size exceeds 1 GiB", Index: -1}
+		}
 		rvalue = unsafe.Pointer(unsafe.SliceData(make([]byte, call.ReturnType.Size)))
 	}
 
