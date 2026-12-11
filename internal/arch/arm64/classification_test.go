@@ -344,3 +344,32 @@ func TestHFA_ArrayMemberCountsElements(t *testing.T) {
 		}
 	}
 }
+
+// A float-only struct with padding is not an HFA:
+// struct __attribute__((aligned(16))) { double d; } is 16 bytes, and clang
+// passes it in X1 and X2 (Linux and Apple), not in D0.
+func TestHFA_PaddingIsNotHFA(t *testing.T) {
+	cases := []struct {
+		name string
+		st   *types.TypeDescriptor
+		hfa  bool
+	}{
+		{"aligned(16) {double}", &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16,
+			Members: []*types.TypeDescriptor{types.DoubleTypeDescriptor}}, false},
+		{"aligned(16) {float, float}", &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16,
+			Members: []*types.TypeDescriptor{types.FloatTypeDescriptor, types.FloatTypeDescriptor}}, false},
+		{"{double, double}", &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 8,
+			Members: []*types.TypeDescriptor{types.DoubleTypeDescriptor, types.DoubleTypeDescriptor}}, true},
+		{"not laid out yet", &types.TypeDescriptor{Kind: types.StructType,
+			Members: []*types.TypeDescriptor{types.FloatTypeDescriptor}}, true},
+	}
+	for _, c := range cases {
+		if hfa, _, _ := isHomogeneousFloatAggregate(c.st); hfa != c.hfa {
+			t.Errorf("%s: isHomogeneousFloatAggregate = %v, want %v", c.name, hfa, c.hfa)
+		}
+	}
+	// It takes two X registers, and the next argument the third.
+	if c := classifyArgumentARM64(cases[0].st, types.UnixCallingConvention); c.GPRCount != 2 || c.FPRCount != 0 {
+		t.Errorf("aligned(16) {double}: classifyArgumentARM64 = %+v, want 2 GPRs", c)
+	}
+}
