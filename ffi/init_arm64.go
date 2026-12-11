@@ -1,4 +1,4 @@
-//go:build arm64 && (linux || darwin || freebsd || windows)
+//go:build arm64 && (linux || darwin || freebsd || netbsd || windows)
 
 package ffi
 

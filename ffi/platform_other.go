@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
 
-//go:build !windows && !((amd64 || arm64) && (linux || darwin || freebsd) && !(android && amd64))
+//go:build !windows && !((amd64 || arm64) && (linux || darwin || freebsd || netbsd) && !(android && amd64))
+
+// The supported set, which this file's constraint negates, is
+// (amd64 || arm64) && (linux || darwin || freebsd || netbsd) && !(android && amd64),
+// plus windows. Keep it in step with ffi/platform_other.go,
+// ffi/platform_other_test.go, ffi/cname.go, ffi/init_amd64.go, ffi/init_arm64.go
+// and internal/syscall/errno_other.go when a platform is added.
 
 // Fallback for the platforms goffi has no call path for (386, arm, riscv64,
-// loong64, ppc64le, s390x, netbsd, openbsd, illumos, android/amd64, ...).
+// loong64, ppc64le, s390x, openbsd, illumos, android/amd64, ...).
 // The package compiles there, so a program or library that imports goffi
 // still builds for every target, and every entry point reports the platform
 // as unsupported at run time instead.
