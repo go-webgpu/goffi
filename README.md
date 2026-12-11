@@ -351,7 +351,7 @@ _, _ = ffi.CallFunction(cif, wgpuRequestAdapter, nil, args)
 <-done // Wait for GPU driver callback
 ```
 
-On Unix: 2000 pre-compiled trampoline entries per process (AMD64: 5 bytes/entry, ARM64: 8 bytes/entry); float32/float64 arguments and results are supported there. Windows callbacks take `uintptr`-sized arguments only (`syscall.NewCallback` rules).
+On Unix: 2000 pre-compiled trampoline entries per process (AMD64: 16 bytes/entry, ARM64: 8 bytes/entry); float32/float64 arguments and results are supported there. Windows callbacks take `uintptr`-sized arguments only (`syscall.NewCallback` rules).
 
 ---
 

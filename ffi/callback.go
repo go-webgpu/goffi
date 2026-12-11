@@ -190,13 +190,13 @@ func validateCallbackSignature(typ reflect.Type) int {
 }
 
 // trampolineEntryAddr calculates the address of a specific trampoline entry.
-// Each trampoline entry is 5 bytes (CALL instruction) on AMD64.
+// Each trampoline entry is 16 bytes on AMD64 (MOVL $index, R11; JMP; padding).
 // The calculation is: base_address + (index * entry_size).
 //
 // This function is called by NewCallback to get the C-callable function pointer
 // for a registered Go callback.
 func trampolineEntryAddr(i int) uintptr {
-	const entrySize = 5 // AMD64: CALL instruction = 5 bytes
+	const entrySize = 16 // AMD64: MOVL $index, R11 (6) + JMP rel32 (5) + padding
 	return trampolineBaseAddr + uintptr(i*entrySize)
 }
 
