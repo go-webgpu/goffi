@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
 
-//go:build !goffi_static
+//go:build (linux || darwin || freebsd || windows) && (amd64 || arm64) && !android && !goffi_static
 
 package ffi
 
@@ -43,12 +43,12 @@ func TestCheckCallbackStructArg(t *testing.T) {
 			Q  *int32
 		}{},
 		struct{ Arr [3]struct{ U uint8 } }{},
-		// C {pointer, length} shapes such as WGPUStringView.
+		// C {pointer, length} shapes such as WGPUStringView, and
+		// {pointer, length, capacity} for a slice.
 		struct{ S string }{},
 		struct{ Sl []byte }{},
 		struct{ Nested struct{ S string } }{},
 		struct{ Arr [2]string }{},
-		struct{ Z complex128 }{},
 		struct{ E [0]any }{}, // no element: nothing for C to fill
 	}
 	for _, v := range ok {
@@ -64,11 +64,23 @@ func TestCheckCallbackStructArg(t *testing.T) {
 		struct{ C chan int }{},
 		struct{ Nested struct{ I error } }{},
 		struct{ Arr [2]func() }{},
+		// C passes _Complex in SSE registers; the dispatcher read them as
+		// integers.
+		struct{ Z complex128 }{},
+		struct{ Z complex64 }{},
 	}
 	for _, v := range bad {
 		typ := reflect.TypeOf(v)
 		if msg := panicMessage(func() { checkCallbackStructArg(typ) }); !strings.Contains(msg, "callback struct argument") {
 			t.Errorf("%s accepted (panic %q)", typ, msg)
 		}
+	}
+	// A C function pointer field: the message names the field type to use.
+	fnField := reflect.TypeOf(struct {
+		Fn func()
+		UD unsafe.Pointer
+	}{})
+	if msg := panicMessage(func() { checkCallbackStructArg(fnField) }); !strings.Contains(msg, "uintptr") {
+		t.Errorf("func field: panic %q does not suggest uintptr", msg)
 	}
 }

@@ -69,8 +69,9 @@ type callbackArgs struct {
 //     not refer to Go memory C keeps after the callback returns, unless it is
 //     pinned (runtime.Pinner): the garbage collector does not see C's copy
 //   - Complex types (string, slice, map, chan, interface) are not supported
-//     as arguments; struct arguments (amd64 Unix) may hold strings and slices
-//     (C {pointer, length} shapes) but not interface, map, chan or func fields
+//     as arguments. Struct arguments (amd64 Unix) may hold strings (C
+//     {pointer, length} shapes) and slices ({pointer, length, capacity}), but
+//     not interface, map, chan, func, complex64 or complex128 fields
 //   - Maximum 2000 callbacks can be registered (program lifetime limit)
 //
 // Memory Management:

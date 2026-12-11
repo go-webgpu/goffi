@@ -22,9 +22,13 @@ C keeps after the callback returns, unless the memory is pinned
 (`runtime.Pinner`) for as long as C uses it: the garbage collector does not see
 C's copy. goffi cannot check this (cgo checks the pointer's value at run time;
 goffi has only the type), so returning C memory or a `runtime/cgo.Handle` is
-the safe default. Struct arguments may hold strings and slices, whose headers
-match C `{pointer, length}` shapes such as `WGPUStringView`; `NewCallback`
-panics on an interface, map, chan or func field, which C cannot produce.
+the safe default. Struct arguments may hold strings, whose header matches C
+`{pointer, length}` shapes such as `WGPUStringView`, and slices, whose header is
+three words, `{pointer, length, capacity}`. `NewCallback` panics on an
+interface, map, chan or func field, which C cannot produce (a C function
+pointer belongs in a `uintptr` or `unsafe.Pointer` field), and on a
+`complex64` or `complex128` field, which C passes in SSE registers that the
+dispatcher does not read for struct fields.
 
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
