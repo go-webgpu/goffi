@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Verified musl/Alpine support: a default `CGO_ENABLED=0` build runs once `PT_INTERP` names the musl loader.** musl resolves the glibc SONAMEs (`libc.so.6`, `libdl.so.2`, `libpthread.so.0`) to itself through the loader's reserved-name rule, so no SONAME rewriting and no build tag are needed — build natively on Alpine or pass `-ldflags="-I /lib/ld-musl-<arch>.so.1"`. New `cmd/musl-probe` runs the call path, errno capture, callbacks, fakecgo thread creation and a non-reserved SONAME inside a real Alpine userland; `ffi/musl_interp_test.go` pins the interpreter and the `DT_NEEDED` set; the `musl-alpine` CI job runs the probe on native amd64 and arm64 with a negative control. Based on the probe and script from [#87](https://github.com/go-webgpu/goffi/pull/87) by [@unxed](https://github.com/unxed).
 - **`llms.txt`** ([llmstxt.org](https://llmstxt.org/) format): what goffi does, the rules that trip people up (pointer-to-value `avalue`, keeping Go memory alive, type limits, the cgo linking issue) and links to the API reference, docs and examples.
 - **`docs/CALLBACK_ABI.md`: what `NewCallback` accepts on each platform** — integers, floats and (amd64 Unix) structs; `uintptr`-sized values only on Windows; why arm64 rejects struct arguments, what AAPCS64 needs for them and how to test an implementation; the pointer workaround (#84, by @unxed).
 

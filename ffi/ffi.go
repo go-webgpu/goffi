@@ -142,6 +142,18 @@ func PrepareCallInterface(
 	returnType *types.TypeDescriptor,
 	argTypes []*types.TypeDescriptor,
 ) error {
+	return prepareCallInterface(cif, convention, 0, returnType, argTypes)
+}
+
+// prepareCallInterface is PrepareCallInterface with the number of fixed
+// arguments of a variadic function (0 for a non-variadic one).
+func prepareCallInterface(
+	cif *types.CallInterface,
+	convention types.CallingConvention,
+	fixedArgCount int,
+	returnType *types.TypeDescriptor,
+	argTypes []*types.TypeDescriptor,
+) error {
 	if cif == nil {
 		return &InvalidCallInterfaceError{
 			Field:  "cif",
@@ -156,9 +168,7 @@ func PrepareCallInterface(
 			Index:  -1,
 		}
 	}
-
-	argCount := len(argTypes)
-	return prepareCallInterfaceCore(cif, convention, argCount, returnType, argTypes)
+	return prepareCallInterfaceCore(cif, convention, len(argTypes), fixedArgCount, returnType, argTypes)
 }
 
 // PrepareVariadicCallInterface prepares a call interface for a C variadic function.
@@ -202,11 +212,7 @@ func PrepareVariadicCallInterface(
 	if nfixedargs > len(argTypes) {
 		return errors.New("goffi: nfixedargs exceeds total argument count")
 	}
-	if err := PrepareCallInterface(cif, convention, returnType, argTypes); err != nil {
-		return err
-	}
-	cif.FixedArgCount = nfixedargs
-	return nil
+	return prepareCallInterface(cif, convention, nfixedargs, returnType, argTypes)
 }
 
 // CallFunctionContext executes a C function call with context support.
@@ -218,8 +224,14 @@ func PrepareVariadicCallInterface(
 //
 // errno is captured inside the assembly trampoline immediately after the C
 // function returns, before the Go runtime can migrate the goroutine to a
-// different OS thread. On Windows, errno is always 0 (use syscall.GetLastError()
-// for Win32 error codes).
+// different OS thread. On Windows amd64 the returned errno is the thread's
+// last-error value (GetLastError) read right after the call, which is what
+// Win32 functions set. It cannot be read afterwards: syscall.GetLastError()
+// is itself a call through SyscallN, which clears the value first, so it
+// always returns 0. On Windows arm64 errno is always 0. As on Unix, the value
+// is meaningful only when the function reports failure: some functions set it
+// on success too (CreateEventW with an existing name returns a handle and
+// ERROR_ALREADY_EXISTS).
 //
 // Parameters:
 //   - ctx: Context for cancellation and timeout control (use context.Background() if not needed)
@@ -229,7 +241,8 @@ func PrepareVariadicCallInterface(
 //   - avalue: Slice of pointers to argument values, one per argument type of cif
 //
 // Returns:
-//   - errno: C errno captured after the call (0 on success or Windows)
+//   - errno: C errno captured after the call; on Windows amd64 GetLastError,
+//     on Windows arm64 0. Meaningful only when the function reports failure
 //   - err: nil on success; ctx.Err() if context cancelled; *InvalidCallInterfaceError if cif, fn or
 //     cif.ReturnType is nil, len(avalue) differs from the number of argument types, or a struct
 //     result of a CallInterface not filled by PrepareCallInterface has no Size or Alignment
@@ -348,6 +361,12 @@ func CallFunctionContext(
 	// callee itself, so it needs memory even when the caller discards the
 	// result; libffi's ffi_call allocates it the same way.
 	if rvalue == nil && call.Flags&types.ReturnViaPointer != 0 {
+		// PrepareCallInterface caps sizes at 1 GiB; a CallInterface filled
+		// in by hand skips that check, and make would panic.
+		if call.ReturnType.Size > maxTypeSize {
+			return 0, &TypeValidationError{TypeName: "returnType", Kind: int(call.ReturnType.Kind),
+				Reason: "size exceeds 1 GiB", Index: -1}
+		}
 		rvalue = unsafe.Pointer(unsafe.SliceData(make([]byte, call.ReturnType.Size)))
 	}
 
@@ -362,7 +381,7 @@ func CallFunctionContext(
 //
 // errno is captured inside the assembly trampoline immediately after the C
 // function returns, before the Go runtime can migrate the goroutine to a
-// different OS thread. On Windows, errno is always 0.
+// different OS thread. On Windows amd64 it is GetLastError() (see CallFunctionContext).
 //
 // Parameters:
 //   - cif: Prepared call interface (from PrepareCallInterface)
@@ -371,7 +390,8 @@ func CallFunctionContext(
 //   - avalue: Slice of pointers to argument values, one per argument type of cif
 //
 // Returns:
-//   - errno: C errno captured after the call (0 on success or Windows)
+//   - errno: C errno captured after the call; on Windows amd64 GetLastError,
+//     on Windows arm64 0. Meaningful only when the function reports failure
 //   - err: nil on success; *InvalidCallInterfaceError if cif, fn or cif.ReturnType is nil,
 //     len(avalue) differs from the number of argument types, or a struct result of a
 //     CallInterface not filled by PrepareCallInterface has no Size or Alignment
