@@ -8,11 +8,13 @@ package ffi
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -81,6 +83,25 @@ func abiRun(t *testing.T, compilers []string, seed uint64, n int, only []int) {
 			picked = append(picked, cases[id])
 		}
 		cases = picked
+		// Only the structs these cases use, so the source stays small.
+		used := map[*genType]bool{}
+		var mark func(t *genType)
+		mark = func(t *genType) {
+			if t == nil || t.scalar != nil || used[t] {
+				return
+			}
+			used[t] = true
+			for _, f := range t.fields {
+				mark(f.t)
+			}
+		}
+		for _, c := range cases {
+			mark(c.ret)
+			for _, a := range c.args {
+				mark(a)
+			}
+		}
+		g.structs = slices.DeleteFunc(g.structs, func(t *genType) bool { return !used[t] })
 	}
 	dir := os.Getenv("GOFFI_ABI_KEEP")
 	if dir == "" {
@@ -437,8 +458,12 @@ func abiChild(t *testing.T) {
 			continue
 		}
 		fmt.Printf("abi: start %d\n", c.id)
-		switch msg, err := abiCall(lib, c, leavesOf); {
-		case errors.Is(err, ErrTooManyArguments):
+		call := abiCall
+		if c.kind == callbackCall {
+			call = abiCallback
+		}
+		switch msg, err := call(lib, c, leavesOf); {
+		case errors.Is(err, ErrTooManyArguments), errors.Is(err, errABIUnsupported):
 			fmt.Printf("abi: unsupported %d %v\n", c.id, err)
 		case err != nil:
 			fmt.Printf("abi: fail %d %v\n", c.id, err)
@@ -451,6 +476,10 @@ func abiChild(t *testing.T) {
 	fmt.Println("abi: done")
 }
 
+// errABIUnsupported marks a case goffi documents as unsupported on this
+// platform, such as a callback signature it refuses.
+var errABIUnsupported = errors.New("unsupported")
+
 // abiCall calls case c through goffi and returns "" when every argument
 // arrived and the result came back, or what differed; err is set when goffi
 // refused the signature or the call.
@@ -460,22 +489,36 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 		return "", err
 	}
 	argTypes := make([]*types.TypeDescriptor, 0, len(c.args)+1)
+	if c.kind == variadicCall {
+		argTypes = append(argTypes, types.PointerTypeDescriptor)
+	}
 	for _, a := range c.args {
 		argTypes = append(argTypes, a.descriptor(a.natAlign()))
 	}
-	argTypes = append(argTypes, types.PointerTypeDescriptor)
+	if c.kind != variadicCall {
+		argTypes = append(argTypes, types.PointerTypeDescriptor)
+	}
 	ret := types.VoidTypeDescriptor
 	if c.ret != nil {
 		ret = c.ret.descriptor(c.ret.natAlign())
 	}
 	var cif types.CallInterface
-	if err := PrepareCallInterface(&cif, types.DefaultCall, ret, argTypes); err != nil {
+	if c.kind == variadicCall {
+		err = PrepareVariadicCallInterface(&cif, types.DefaultCall, 1+c.nfixed, ret, argTypes)
+	} else {
+		err = PrepareCallInterface(&cif, types.DefaultCall, ret, argTypes)
+	}
+	if err != nil {
 		return "", fmt.Errorf("goffi rejects the signature: %w", err)
 	}
 
 	// Arguments: a byte pattern per argument, in 8-byte aligned memory with
 	// room to spare, since goffi loads whole eightbytes.
 	avalue := make([]unsafe.Pointer, 0, len(argTypes))
+	var op unsafe.Pointer
+	if c.kind == variadicCall {
+		avalue = append(avalue, unsafe.Pointer(&op))
+	}
 	ins := make([][]byte, len(c.args))
 	var total uintptr
 	for i, a := range c.args {
@@ -488,9 +531,11 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 		avalue = append(avalue, unsafe.Pointer(&words[0]))
 		total += a.size
 	}
-	out := bytes.Repeat([]byte{0xEE}, int(total)+64)
-	op := unsafe.Pointer(&out[0])
-	avalue = append(avalue, unsafe.Pointer(&op))
+	out := bytes.Repeat([]byte{0xEE}, int(total)+4*len(c.args)+64)
+	op = unsafe.Pointer(&out[0])
+	if c.kind != variadicCall {
+		avalue = append(avalue, unsafe.Pointer(&op))
+	}
 
 	retWords := make([]uint64, 16)
 	if c.ret != nil {
@@ -518,6 +563,26 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 		}
 		off += a.size
 	}
+	for i, a := range c.args[:c.nfixed] {
+		if !a.narrow() {
+			continue
+		}
+		var w uint32
+		switch a.scalar.c {
+		case "int8_t":
+			w = uint32(int32(int8(ins[i][0])))
+		case "uint8_t":
+			w = uint32(ins[i][0])
+		case "int16_t":
+			w = uint32(int32(int16(binary.LittleEndian.Uint16(ins[i]))))
+		case "uint16_t":
+			w = uint32(binary.LittleEndian.Uint16(ins[i]))
+		}
+		if got := binary.LittleEndian.Uint32(out[off:]); got != w {
+			errs = append(errs, fmt.Sprintf("arg %d (%s): the callee read %#x as 32 bits, want %#x (not widened)", i, a.cName(), got, w))
+		}
+		off += 4
+	}
 	if c.ret != nil {
 		want := make([]byte, c.ret.size)
 		for k := range want {
@@ -537,6 +602,135 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 	return strings.Join(errs, "; "), nil
 }
 
+// abiGoType is the Go type laid out as C lays out t (natural structs only);
+// a pointer is a uintptr, since the patterns are not valid pointers.
+func abiGoType(t *genType) reflect.Type {
+	if t.scalar != nil {
+		switch t.scalar.c {
+		case "int8_t":
+			return reflect.TypeFor[int8]()
+		case "uint8_t":
+			return reflect.TypeFor[uint8]()
+		case "int16_t":
+			return reflect.TypeFor[int16]()
+		case "uint16_t":
+			return reflect.TypeFor[uint16]()
+		case "int32_t":
+			return reflect.TypeFor[int32]()
+		case "uint32_t":
+			return reflect.TypeFor[uint32]()
+		case "int64_t":
+			return reflect.TypeFor[int64]()
+		case "uint64_t":
+			return reflect.TypeFor[uint64]()
+		case "float":
+			return reflect.TypeFor[float32]()
+		case "double":
+			return reflect.TypeFor[float64]()
+		}
+		return reflect.TypeFor[uintptr]()
+	}
+	fields := make([]reflect.StructField, len(t.fields))
+	for i, f := range t.fields {
+		ft := abiGoType(f.t)
+		if f.count > 0 {
+			ft = reflect.ArrayOf(f.count, ft)
+		}
+		fields[i] = reflect.StructField{Name: fmt.Sprintf("F%d", i), Type: ft}
+	}
+	return reflect.StructOf(fields)
+}
+
+// abiCallback calls f<id> of a callbackCall through goffi with a Go
+// callback, which records the bytes of each argument it receives and
+// returns the result pattern; f<id> stores the result in out.
+func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (msg string, err error) {
+	fn, err := GetSymbol(lib, c.fn())
+	if err != nil {
+		return "", err
+	}
+	in := make([]reflect.Type, len(c.args))
+	for i, a := range c.args {
+		in[i] = abiGoType(a)
+		if in[i].Size() != a.size || uintptr(in[i].Align()) != a.align {
+			return "", fmt.Errorf("generator: Go type of arg %d is {size %d align %d}, C {size %d align %d}",
+				i, in[i].Size(), in[i].Align(), a.size, a.align)
+		}
+	}
+	var outT []reflect.Type
+	if c.ret != nil {
+		outT = []reflect.Type{abiGoType(c.ret)}
+	}
+	got := make([][]byte, len(c.args))
+	calls := 0
+	cb := reflect.MakeFunc(reflect.FuncOf(in, outT, false), func(args []reflect.Value) []reflect.Value {
+		calls++
+		for i, v := range args {
+			p := reflect.New(v.Type())
+			p.Elem().Set(v)
+			got[i] = bytes.Clone(unsafe.Slice((*byte)(p.UnsafePointer()), v.Type().Size()))
+		}
+		if c.ret == nil {
+			return nil
+		}
+		r := reflect.New(outT[0])
+		b := unsafe.Slice((*byte)(r.UnsafePointer()), outT[0].Size())
+		for k := range b {
+			b[k] = c.retSeed() + byte(k*7)
+		}
+		return []reflect.Value{r.Elem()}
+	})
+	var ptr uintptr
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("%w: NewCallback: %v", errABIUnsupported, r)
+			}
+		}()
+		ptr = NewCallback(cb.Interface())
+	}()
+	if err != nil {
+		return "", err
+	}
+
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, types.VoidTypeDescriptor,
+		[]*types.TypeDescriptor{types.PointerTypeDescriptor, types.PointerTypeDescriptor}); err != nil {
+		return "", err
+	}
+	out := bytes.Repeat([]byte{0xEE}, 64)
+	op := unsafe.Pointer(&out[0])
+	if _, err := CallFunction(&cif, fn, nil, []unsafe.Pointer{unsafe.Pointer(&ptr), unsafe.Pointer(&op)}); err != nil {
+		return "", fmt.Errorf("call: %w", err)
+	}
+	if calls != 1 {
+		return fmt.Sprintf("callback ran %d times", calls), nil
+	}
+	var errs []string
+	for i, a := range c.args {
+		want := make([]byte, a.size)
+		for k := range want {
+			want[k] = c.argSeed(i) + byte(k*7)
+		}
+		for _, l := range leavesOf(a) {
+			if !bytes.Equal(got[i][l.off:l.off+l.size], want[l.off:l.off+l.size]) {
+				errs = append(errs, fmt.Sprintf("callback arg %d (%s): got %x, want %x", i, a.cName(), got[i], want))
+				break
+			}
+		}
+	}
+	if c.ret != nil {
+		want := make([]byte, c.ret.size)
+		for k := range want {
+			want[k] = c.retSeed() + byte(k*7)
+		}
+		if !bytes.Equal(out[:c.ret.size], want) {
+			errs = append(errs, fmt.Sprintf("callback result (%s): C got %x, want %x", c.ret.cName(), out[:c.ret.size], want))
+		}
+	}
+	return strings.Join(errs, "; "), nil
+}
+
 // features names what case c exercises, to count failures by feature.
 func (c genCase) features() []string {
 	set := map[string]bool{}
@@ -550,6 +744,9 @@ func (c genCase) features() []string {
 		}
 		if t.capped {
 			set["capped descriptor"] = true
+		}
+		if t.over > 0 {
+			set["aligned(16) struct"] = true
 		}
 		for _, f := range t.fields {
 			switch {
@@ -566,13 +763,28 @@ func (c genCase) features() []string {
 			}
 		}
 	}
-	for _, a := range c.args {
+	switch c.kind {
+	case variadicCall:
+		set["variadic"] = true
+	case callbackCall:
+		set["callback"] = true
+	}
+	for i, a := range c.args {
 		if a.scalar == nil {
 			set["struct arg"] = true
 			if a.size > 16 {
 				set["struct arg > 16 B"] = true
 			}
+			switch {
+			case c.kind == callbackCall:
+				set["callback struct arg"] = true
+			case i >= c.nfixed:
+				set["variadic struct arg"] = true
+			}
 			walk(a)
+		}
+		if a.narrow() && c.kind != callbackCall {
+			set["narrow int arg"] = true
 		}
 	}
 	if len(c.args)+1 > 6 {

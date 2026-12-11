@@ -46,11 +46,13 @@ var genScalars = []genScalar{
 // capped selects how the descriptor of a packed struct is written: members
 // keep their predefined descriptors and the struct's own Alignment caps
 // them (the README's form), instead of each member carrying its alignment.
+// over is 16 for a natural struct declared __attribute__((aligned(16))).
 type genType struct {
 	scalar *genScalar
 	name   string
 	pack   uintptr
 	capped bool
+	over   uintptr
 	fields []genField
 	size   uintptr // C layout, from the model
 	align  uintptr
@@ -107,6 +109,7 @@ func (t *genType) layout() {
 		off = alignUp(off, a) + f.t.size*uintptr(max(1, f.count))
 		maxA = max(maxA, a)
 	}
+	maxA = max(maxA, t.over)
 	t.size, t.align = alignUp(off, maxA), maxA
 }
 
@@ -136,7 +139,8 @@ func (t *genType) leaves(prefix string, base uintptr, out []genLeaf) []genLeaf {
 // the size and alignment of a natural struct (Size 0) in place.
 //
 // A natural struct at its natural alignment is left for goffi to lay out,
-// as a user would write it. A packed struct is filled in by hand, and so is
+// as a user would write it. A packed or over-aligned struct is filled in by
+// hand (goffi cannot know about the attribute), and so is
 // everything inside it: goffi computes a Size 0 member only when it lays out
 // the enclosing struct itself. Its members carry the alignment C gives them,
 // or, when capped, their own and the struct's Alignment caps them; capped
@@ -154,7 +158,7 @@ func (t *genType) desc(a uintptr, inHandFilled bool) *types.TypeDescriptor {
 		return &d
 	}
 	d := &types.TypeDescriptor{Kind: types.StructType}
-	handFilled := inHandFilled || t.pack > 0 || a != t.align
+	handFilled := inHandFilled || t.pack > 0 || t.over > 0 || a != t.align
 	capped := t.capped && a == t.align
 	for _, f := range t.fields {
 		ma := t.memberAlign(f)
@@ -182,12 +186,27 @@ func (t *genType) desc(a uintptr, inHandFilled bool) *types.TypeDescriptor {
 	return d
 }
 
-// genCase is one C function: ret f<id>(args..., uint8_t *out).
-// ret is nil for void.
+// caseKind is how a generated function is called.
+type caseKind int
+
+const (
+	// ret f<id>(args..., uint8_t *out), called from Go.
+	plainCall caseKind = iota
+	// ret f<id>(uint8_t *out, fixed args..., ...), called from Go with
+	// the arguments after nfixed passed as variadic ones.
+	variadicCall
+	// void f<id>(ret (*cb)(args...), uint8_t *out): C calls back into Go
+	// with args and stores what the callback returns.
+	callbackCall
+)
+
+// genCase is one C function. ret is nil for void.
 type genCase struct {
-	id   int
-	ret  *genType
-	args []*genType
+	id     int
+	kind   caseKind
+	ret    *genType
+	args   []*genType
+	nfixed int // the arguments before "...": all of them unless variadic
 }
 
 func (c genCase) fn() string { return fmt.Sprintf("f%d", c.id) }
@@ -195,18 +214,56 @@ func (c genCase) fn() string { return fmt.Sprintf("f%d", c.id) }
 // retSeed is the first byte of the pattern f<id> returns.
 func (c genCase) retSeed() byte { return byte(0x21 + c.id*13) }
 
+// argSeed is the first byte of the pattern of argument k.
+func (c genCase) argSeed(k int) byte { return byte(0x40 + c.id*3 + k*17) }
+
+func (c genCase) retName() string {
+	if c.ret == nil {
+		return "void"
+	}
+	return c.ret.cName()
+}
+
+// prototype is the function as declared in C, with the types of the
+// variadic arguments shown after the "...".
 func (c genCase) prototype() string {
 	var b strings.Builder
-	ret := "void"
-	if c.ret != nil {
-		ret = c.ret.cName()
+	switch c.kind {
+	case variadicCall:
+		fmt.Fprintf(&b, "%s %s(uint8_t *out, ", c.retName(), c.fn())
+		for i, a := range c.args[:c.nfixed] {
+			fmt.Fprintf(&b, "%s a%d, ", a.cName(), i)
+		}
+		b.WriteString("...")
+		for i, a := range c.args[c.nfixed:] {
+			fmt.Fprintf(&b, " %s a%d", a.cName(), c.nfixed+i)
+		}
+		b.WriteString(")")
+	case callbackCall:
+		fmt.Fprintf(&b, "void %s(%s, uint8_t *out)", c.fn(), c.cbDecl("(*cb)"))
+	default:
+		fmt.Fprintf(&b, "%s %s(", c.retName(), c.fn())
+		for i, a := range c.args {
+			fmt.Fprintf(&b, "%s a%d, ", a.cName(), i)
+		}
+		b.WriteString("uint8_t *out)")
 	}
-	fmt.Fprintf(&b, "%s %s(", ret, c.fn())
-	for i, a := range c.args {
-		fmt.Fprintf(&b, "%s a%d, ", a.cName(), i)
-	}
-	b.WriteString("uint8_t *out)")
 	return b.String()
+}
+
+// cbDecl declares name as the callback type of a callbackCall.
+func (c genCase) cbDecl(name string) string {
+	ts := make([]string, len(c.args))
+	for i, a := range c.args {
+		ts[i] = a.cName()
+	}
+	return fmt.Sprintf("%s %s(%s)", c.retName(), name, strings.Join(ts, ", "))
+}
+
+// narrow reports whether t is an integer narrower than 32 bits, which the
+// x86-64 and Apple arm64 callers widen to 32 bits and clang relies on.
+func (t *genType) narrow() bool {
+	return t.scalar != nil && t.scalar.size < 4 && t.scalar.c != "void *"
 }
 
 type generator struct {
@@ -223,7 +280,13 @@ func (g *generator) scalar() *genType {
 	return &genType{scalar: s, size: s.size, align: s.size}
 }
 
-func (g *generator) structType(depth int) *genType {
+// structOpts limits what structType may generate.
+type structOpts struct {
+	natural  bool // no packing and no over-alignment, as a Go struct
+	inPacked bool // inside a packed struct, where aligned(16) means little
+}
+
+func (g *generator) structType(depth int, o structOpts) *genType {
 	t := &genType{}
 	switch g.r.IntN(8) {
 	case 4, 5:
@@ -233,11 +296,18 @@ func (g *generator) structType(depth int) *genType {
 	case 7:
 		t.pack = 4
 	}
+	if o.natural {
+		t.pack = 0
+	}
 	t.capped = t.pack > 0 && g.r.IntN(2) == 0
+	if g.r.IntN(10) == 0 && t.pack == 0 && !o.natural && !o.inPacked {
+		t.over = 16
+	}
+	inner := structOpts{natural: o.natural, inPacked: o.inPacked || t.pack > 0}
 	for range 1 + g.r.IntN(5) {
 		switch x := g.r.IntN(10); {
 		case x < 2 && depth < 2:
-			t.fields = append(t.fields, genField{t: g.structType(depth + 1)})
+			t.fields = append(t.fields, genField{t: g.structType(depth+1, inner)})
 		case x < 4:
 			t.fields = append(t.fields, genField{t: g.scalar(), count: 2 + g.r.IntN(3), flat: g.r.IntN(2) == 0})
 		default:
@@ -253,7 +323,28 @@ func (g *generator) structType(depth int) *genType {
 
 func (g *generator) argType() *genType {
 	if g.r.IntN(10) < 4 {
-		return g.structType(0)
+		return g.structType(0, structOpts{})
+	}
+	return g.scalar()
+}
+
+// vaScalars are the scalar types a variadic argument can have: C promotes
+// float to double and narrower integers to int.
+var vaScalars = []int{4, 5, 6, 7, 9, 10}
+
+func (g *generator) vaArgType() *genType {
+	if g.r.IntN(10) < 4 {
+		return g.structType(0, structOpts{})
+	}
+	s := &genScalars[vaScalars[g.r.IntN(len(vaScalars))]]
+	return &genType{scalar: s, size: s.size, align: s.size}
+}
+
+// cbArgType is a type a Go callback can take: a scalar or a struct Go can
+// lay out as C does (natural layout).
+func (g *generator) cbArgType() *genType {
+	if g.r.IntN(10) < 3 {
+		return g.structType(0, structOpts{natural: true})
 	}
 	return g.scalar()
 }
@@ -261,16 +352,39 @@ func (g *generator) argType() *genType {
 func (g *generator) cases(n int) []genCase {
 	out := make([]genCase, n)
 	for i := range out {
-		c := genCase{id: i}
+		c := genCase{id: i, kind: plainCall}
+		switch g.r.IntN(10) {
+		case 0:
+			c.kind = variadicCall
+		case 1:
+			c.kind = callbackCall
+		}
 		switch x := g.r.IntN(10); {
 		case x < 2:
-		case x < 6:
+		case x < 6 || c.kind == callbackCall: // callbacks return scalars
 			c.ret = g.scalar()
 		default:
-			c.ret = g.structType(0)
+			c.ret = g.structType(0, structOpts{})
 		}
-		for range 1 + g.r.IntN(10) {
-			c.args = append(c.args, g.argType())
+		switch c.kind {
+		case variadicCall:
+			for range g.r.IntN(4) {
+				c.args = append(c.args, g.argType())
+			}
+			c.nfixed = len(c.args)
+			for range 1 + g.r.IntN(6) {
+				c.args = append(c.args, g.vaArgType())
+			}
+		case callbackCall:
+			for range 1 + g.r.IntN(8) {
+				c.args = append(c.args, g.cbArgType())
+			}
+			c.nfixed = len(c.args)
+		default:
+			for range 1 + g.r.IntN(10) {
+				c.args = append(c.args, g.argType())
+			}
+			c.nfixed = len(c.args)
 		}
 		out[i] = c
 	}
@@ -281,7 +395,7 @@ func (g *generator) cases(n int) []genCase {
 // (sizeof, _Alignof, then offset and size of each scalar) and the functions.
 func (g *generator) cSource(cases []genCase) string {
 	var b strings.Builder
-	b.WriteString("#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n")
+	b.WriteString("#include <stdarg.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n")
 	b.WriteString("#ifdef _WIN32\n#define EXPORT __declspec(dllexport)\n#else\n" +
 		"#define EXPORT __attribute__((visibility(\"default\")))\n#endif\n\n")
 	b.WriteString("static void fill(void *p, size_t n, unsigned seed) {\n" +
@@ -289,6 +403,10 @@ func (g *generator) cSource(cases []genCase) string {
 	for _, t := range g.structs {
 		switch t.pack {
 		case 0:
+			if t.over > 0 {
+				fmt.Fprintf(&b, "struct __attribute__((aligned(%d))) %s {\n", t.over, t.name)
+				break
+			}
 			fmt.Fprintf(&b, "struct %s {\n", t.name)
 		case 1:
 			fmt.Fprintf(&b, "struct __attribute__((packed)) %s {\n", t.name)
@@ -314,9 +432,42 @@ func (g *generator) cSource(cases []genCase) string {
 		b.WriteString("\treturn n;\n}\n\n")
 	}
 	for _, c := range cases {
-		fmt.Fprintf(&b, "EXPORT %s {\n\tsize_t o = 0;\n", c.prototype())
-		for i := range c.args {
+		if c.kind == callbackCall {
+			g.cCallback(&b, c)
+			continue
+		}
+		if c.kind == variadicCall {
+			fmt.Fprintf(&b, "EXPORT %s %s(uint8_t *out, ", c.retName(), c.fn())
+			for i, a := range c.args[:c.nfixed] {
+				fmt.Fprintf(&b, "%s a%d, ", a.cName(), i)
+			}
+			last := "out"
+			if c.nfixed > 0 {
+				last = fmt.Sprintf("a%d", c.nfixed-1)
+			}
+			fmt.Fprintf(&b, "...) {\n\tsize_t o = 0;\n\tva_list ap;\n\tva_start(ap, %s);\n", last)
+		} else {
+			fmt.Fprintf(&b, "EXPORT %s {\n\tsize_t o = 0;\n", c.prototype())
+		}
+		for i, a := range c.args {
+			if i >= c.nfixed {
+				fmt.Fprintf(&b, "\t%s a%d = va_arg(ap, %[1]s);\n", a.cName(), i)
+			}
 			fmt.Fprintf(&b, "\tmemcpy(out + o, &a%[1]d, sizeof a%[1]d); o += sizeof a%[1]d;\n", i)
+		}
+		if c.kind == variadicCall {
+			b.WriteString("\tva_end(ap);\n")
+		}
+		// A narrow integer read as 32 bits: clang takes the caller's
+		// widening on trust, so a missing one shows here.
+		for i, a := range c.args[:c.nfixed] {
+			if a.narrow() {
+				w := "int32_t"
+				if strings.HasPrefix(a.scalar.c, "u") {
+					w = "uint32_t"
+				}
+				fmt.Fprintf(&b, "\t{ %s w = a%d; memcpy(out + o, &w, 4); o += 4; }\n", w, i)
+			}
 		}
 		if c.ret != nil {
 			fmt.Fprintf(&b, "\t%s r;\n\tfill(&r, sizeof r, %d);\n\treturn r;\n", c.ret.cName(), c.retSeed())
@@ -324,4 +475,20 @@ func (g *generator) cSource(cases []genCase) string {
 		b.WriteString("}\n\n")
 	}
 	return b.String()
+}
+
+// cCallback writes f<id> for a callbackCall: it fills each argument with its
+// pattern, calls cb, and copies the result to out.
+func (g *generator) cCallback(b *strings.Builder, c genCase) {
+	fmt.Fprintf(b, "EXPORT %s {\n", c.prototype())
+	names := make([]string, len(c.args))
+	for i, a := range c.args {
+		fmt.Fprintf(b, "\t%s a%d;\n\tfill(&a%[2]d, sizeof a%[2]d, %d);\n", a.cName(), i, c.argSeed(i))
+		names[i] = fmt.Sprintf("a%d", i)
+	}
+	if c.ret == nil {
+		fmt.Fprintf(b, "\tcb(%s);\n}\n\n", strings.Join(names, ", "))
+		return
+	}
+	fmt.Fprintf(b, "\t%s r = cb(%s);\n\tmemcpy(out, &r, sizeof r);\n}\n\n", c.ret.cName(), strings.Join(names, ", "))
 }
