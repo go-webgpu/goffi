@@ -501,3 +501,25 @@ void cb_ret_i64x3(struct ret_i64x3 (*f)(int64_t, int64_t, int64_t, int64_t, int6
 void cb_ret_mix40(struct ret_mix40 (*f)(int64_t, double), int64_t x, double y, struct ret_mix40 *out) {
     *out = f(x, y);
 }
+
+// C calls closures made by NewClosure from descriptors, with layouts Go types
+// can't express: a packed struct (5 bytes, alignment 1; its fields are
+// aligned, so it is passed in a register, psABI §3.2.3) and a
+// 32-byte-aligned struct passed and returned in memory, after enough
+// arguments that it and the last ones go on the stack.
+struct __attribute__((packed)) pk5 { int32_t value; uint8_t tag; };
+struct __attribute__((aligned(32))) al32 { int64_t a; double b; };
+
+void cl_call_packed(struct pk5 (*f)(int32_t, struct pk5, double), struct pk5 *out) {
+    struct pk5 p = {-100000, 7};
+    *out = f(3, p, 0.5);
+}
+void cl_call_aligned(struct al32 (*f)(int64_t, int64_t, int64_t, int64_t, int64_t,
+                                      struct al32, int64_t, double),
+                     struct al32 *out) {
+    struct al32 s = {-9, 2.25};
+    *out = f(1, 2, 3, 4, 5, s, 6, 1.5);
+}
+int64_t cl_call_narrow(int8_t (*f)(int8_t, uint16_t), uint8_t (*g)(void)) {
+    return (int64_t)f(-3, 60000) * 1000 + g();
+}

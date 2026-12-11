@@ -26,8 +26,9 @@ const maxCallbacks = 2000
 // called from C code. Functions are stored as reflect.Value to enable dynamic
 // invocation with proper type checking and argument marshaling.
 var callbacks struct {
-	mu         sync.Mutex                  // Protects funcs, stackWords and count
+	mu         sync.Mutex                  // Protects funcs, closures, stackWords and count
 	funcs      [maxCallbacks]reflect.Value // Registered callback functions
+	closures   [maxCallbacks]*closure      // Or closures described by a CallInterface (NewClosure)
 	stackWords [maxCallbacks]int           // Stack words of each callback's arguments
 	count      int                         // Number of active callbacks
 }
@@ -204,8 +205,13 @@ func callbackWrap(a *callbackArgs) {
 	// Retrieve the registered callback function
 	callbacks.mu.Lock()
 	fn := callbacks.funcs[a.index]
+	cl := callbacks.closures[a.index]
 	stackWords := callbacks.stackWords[a.index]
 	callbacks.mu.Unlock()
+	if cl != nil {
+		closureWrap(a, cl, unsafe.Slice((*uintptr)(a.args), callbackStackBase+stackWords))
+		return
+	}
 
 	typ := fn.Type()
 	numArgs := typ.NumIn()
@@ -370,6 +376,13 @@ func callbackStructResult(a *callbackArgs, ret reflect.Value, sret uintptr) {
 	var words [2]uintptr
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), 16), src)
 	sse, n, _ := callbackStructClasses(t)
+	setStructResult(a, words, sse, n)
+}
+
+// setStructResult puts the n eightbytes of a struct result in their return
+// registers by class: INTEGER ones in RAX then RDX, SSE ones in XMM0 then
+// XMM1.
+func setStructResult(a *callbackArgs, words [2]uintptr, sse [2]bool, n int) {
 	gpr := [2]*uintptr{&a.result, &a.result2}
 	xmm := [2]*uintptr{&a.fresult, &a.fresult2}
 	ng, ns := 0, 0

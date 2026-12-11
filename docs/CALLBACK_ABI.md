@@ -19,6 +19,12 @@ bool and floats, and amd64 also structs (in RAX and RDX, XMM0 and XMM1, or
 through the caller's buffer above 16 bytes); arm64 rejects a struct result as
 it rejects a struct argument. Windows returns exactly one uintptr-sized value.
 
+For a signature Go types can't express (a packed or over-aligned struct, or
+one only known at run time), `ffi.NewClosure` takes a prepared
+`CallInterface` instead of a Go function, as libffi's `ffi_prep_closure_loc`
+does. It is implemented on Unix amd64 and returns `ErrClosureUnsupported`
+elsewhere.
+
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
 uintptr-sized result; that is the whole contract the platform offers without
