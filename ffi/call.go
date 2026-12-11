@@ -19,6 +19,12 @@ func executeFunction(
 	if arch.Registry.Caller == nil {
 		return 0, types.ErrUnsupportedArchitecture
 	}
+	// A function pointer that did not come from GetSymbol (a C callback
+	// argument, a vtable) reaches runtime.cgocall here; without a cgo
+	// runtime that is a fatal error, not a panic.
+	if err := checkCgoRuntime(); err != nil {
+		return 0, err
+	}
 	// ErrnoFnAddr returns the address of __errno_location/__error on Unix and 0
 	// on Windows. The assembly trampoline's conditional (TESTQ/CBZ) skips the
 	// errno capture when errnoFn is 0, so this is safe on all platforms.
