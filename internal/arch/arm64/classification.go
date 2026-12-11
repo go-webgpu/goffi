@@ -26,11 +26,11 @@ func ensureStructLayout(desc *types.TypeDescriptor) (size, align uintptr) {
 	}
 	if desc.Kind != types.StructType {
 		if desc.Alignment == 0 {
-			if desc.Size != 0 {
-				desc.Alignment = desc.Size
-			} else {
-				desc.Alignment = 1
-			}
+			// The kind decides, not the size: a 3-byte UInt8Type stands
+			// for uint8_t[3], aligned to 1. The size would give a
+			// non-power-of-two alignment that a second
+			// PrepareCallInterface with this descriptor rejects.
+			desc.Alignment = scalarAlign(desc.Kind)
 		}
 		return desc.Size, desc.Alignment
 	}
@@ -185,7 +185,17 @@ func isHomogeneousFloatAggregate(t *types.TypeDescriptor) (bool, int, types.Type
 			} else if desc.Kind != elementKind {
 				return false
 			}
-			totalCount++
+			// A member larger than its kind stands for an array of it
+			// (float v[4] as a 16-byte FloatType): each element counts.
+			k := uintptr(8)
+			if desc.Kind == types.FloatType {
+				k = 4
+			}
+			if desc.Size > k && desc.Size%k == 0 {
+				totalCount += int(desc.Size / k)
+			} else {
+				totalCount++
+			}
 			return totalCount <= 4
 		case types.StructType:
 			if len(desc.Members) == 0 {
@@ -207,4 +217,17 @@ func isHomogeneousFloatAggregate(t *types.TypeDescriptor) (bool, int, types.Type
 	}
 
 	return true, totalCount, elementKind
+}
+
+// scalarAlign is the natural alignment of a value of scalar kind k on arm64.
+func scalarAlign(k types.TypeKind) uintptr {
+	switch k {
+	case types.UInt16Type, types.SInt16Type:
+		return 2
+	case types.IntType, types.UInt32Type, types.SInt32Type, types.FloatType:
+		return 4
+	case types.UInt64Type, types.SInt64Type, types.DoubleType, types.PointerType:
+		return 8
+	}
+	return 1
 }
