@@ -4,6 +4,8 @@ name: CI
 # - Tests run natively on Linux, Windows and macOS, each on amd64 and arm64,
 #   with CGO_ENABLED=0 (fakecgo) and CGO_ENABLED=1, on Go 1.25 (go.mod
 #   minimum) and Go stable; Go tip runs as an informational job
+# - Linux also runs the opt-in cgo dl bridge (-tags goffi_cgo_dl) in every
+#   link mode, against older glibc, and next to other cgo code (#72)
 # - Other targets are cross-compiled and linted via GOOS/GOARCH (Android in
 #   its informational android-cross job)
 # - Go 1.25+ required (matches go.mod requirement)
@@ -60,17 +62,19 @@ jobs:
   # Lint every other supported target. goffi is pure Go, so with
   # CGO_ENABLED=0 GOOS/GOARCH select exactly the files a build for that
   # target compiles; linux/amd64 with CGO_ENABLED=1 covers the cgo-only
-  # files. A typecheck error makes golangci-lint exit non-zero, so a target
+  # files, once in the default profile and once under -tags goffi_cgo_dl, which
+  # swaps the Linux dl stubs for the cgo bridge. A typecheck error makes golangci-lint exit non-zero, so a target
   # that does not compile cannot pass as "0 issues". Android is linted in the
   # informational android-cross job.
   lint-targets:
-    name: Lint - ${{ matrix.goos }}/${{ matrix.goarch }} (cgo=${{ matrix.cgo }})
+    name: Lint - ${{ matrix.goos }}/${{ matrix.goarch }} (cgo=${{ matrix.cgo }}${{ matrix.tags && format(', -tags {0}', matrix.tags) || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - { goos: linux, goarch: amd64, cgo: '1' }
+          - { goos: linux, goarch: amd64, cgo: '1', tags: goffi_cgo_dl }
           - { goos: linux, goarch: arm64, cgo: '0' }
           - { goos: darwin, goarch: amd64, cgo: '0' }
           - { goos: darwin, goarch: arm64, cgo: '0' }
@@ -100,7 +104,7 @@ jobs:
           GOFLAGS: ${{ matrix.goos == 'freebsd' && '-gcflags=github.com/go-webgpu/goffi/internal/fakecgo=-std' || '' }}
         with:
           version: latest
-          args: --config=.golangci.yml --timeout=5m
+          args: --config=.golangci.yml --timeout=5m ${{ matrix.tags && format('--build-tags={0}', matrix.tags) || '' }}
 
   # Code formatting check
   formatting:
@@ -426,8 +430,11 @@ jobs:
       # c-archive forces external linking (#72). Run the suite in both modes so
       # neither can break unnoticed. windows-11-arm has no arm64 C toolchain
       # for external linking. Both modes run even if the first one fails.
+      # On Linux the default profile links internally only, which the steps
+      # above already run; both modes run there under -tags goffi_cgo_dl, in
+      # the test-cgo-dl job.
       - name: Run tests with external and internal linking (CGO_ENABLED=1)
-        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm'
+        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm' && runner.os != 'Linux'
         shell: bash
         run: |
           failed=""
@@ -519,7 +526,7 @@ jobs:
         run: go test -race -count=1 ./...
 
       - name: Run tests with external and internal linking (CGO_ENABLED=1)
-        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm' # see the test job
+        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm' && runner.os != 'Linux' # see the test job
         shell: bash
         run: |
           failed=""
@@ -531,9 +538,12 @@ jobs:
           fi
 
   # goffi in one program with other code that calls C (#72): purego and an
-  # ordinary cgo package, in every link mode (scripts/run-linktest.sh).
-  # testdata/linktest is its own module, so purego never enters goffi's
-  # go.mod. Windows has no dynamic-import stubs and is not affected.
+  # ordinary cgo package, in every link mode (scripts/run-linktest.sh). On
+  # Linux the script links them under -tags goffi_cgo_dl, and checks that a
+  # goffi-only CGO_ENABLED=1 build links internally without the tag and
+  # externally with it. testdata/linktest is its own module, so purego never
+  # enters goffi's go.mod. Windows has no dynamic-import stubs and is not
+  # affected.
   link-compat:
     name: Link compat - ${{ matrix.os }} - Go ${{ matrix.go }}
     runs-on: ${{ matrix.os }}
@@ -557,24 +567,82 @@ jobs:
       - name: Run linktest
         run: sh scripts/run-linktest.sh
 
-  # The Linux runners have glibc 2.36 or newer. Up to 2.35, <dlfcn.h> keeps
-  # GNU names such as RTLD_DEFAULT behind _GNU_SOURCE, which gcc does not
-  # define, so a cgo file can build on the runners and fail on an older
-  # distribution. Build the cgo loader with gcc against Ubuntu 22.04's
-  # glibc 2.35, in every link mode.
-  test-glibc-2-35:
-    name: Test - glibc 2.35 (ubuntu:22.04, gcc, cgo=1)
+  # The cgo dl bridge (-tags goffi_cgo_dl) on the hosted Linux runners, amd64
+  # and arm64: the suite, the race detector, and both link modes, which the
+  # default profile cannot pass (#72). link-compat runs the coexistence cases
+  # under the same tag.
+  test-cgo-dl:
+    name: Test - goffi_cgo_dl - ${{ matrix.os }} - Go ${{ matrix.go }}
+    runs-on: ${{ matrix.os }}
+    needs: [lint, formatting]
+    env:
+      CGO_ENABLED: '1'
+      GOFLAGS: -tags=goffi_cgo_dl
+      GOFFI_REQUIRE_TESTLIB: '1' # see the test job
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        go: ['1.25', 'stable']
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Run tests with the race detector
+        run: go test -race -count=1 ./...
+
+      - name: Run tests with external and internal linking
+        run: |
+          failed=""
+          go test -count=1 -ldflags=-linkmode=external ./... || failed="$failed external"
+          go test -count=1 -ldflags=-linkmode=internal ./... || failed="$failed internal"
+          if [ -n "$failed" ]; then
+            echo "FAIL (-linkmode):$failed"
+            exit 1
+          fi
+
+  # The Linux runners have glibc 2.36 or newer, while the cgo bridge is built
+  # by the C compiler against the C library it finds. Build it with gcc
+  # against older ones: glibc 2.35, which keeps GNU names such as RTLD_DEFAULT
+  # behind _GNU_SOURCE, and glibc 2.28, from before 2.34 moved dlopen into
+  # libc.so.6, where -ldl must find the real libdl.so.2. Each runs the default
+  # profile's suite, the bridge's suite in both link modes, and the linktest.
+  test-older-glibc:
+    name: Test - glibc ${{ matrix.glibc }} (${{ matrix.image }}, gcc, cgo=1)
     runs-on: ubuntu-latest
     needs: [lint, formatting]
-    container: ubuntu:22.04
+    container: ${{ matrix.image }}
     env:
       CGO_ENABLED: '1'
       GOFFI_REQUIRE_TESTLIB: '1' # see the test job
+      # The steps run as root over a checkout the runner owns, so git refuses
+      # the VCS status that go build stamps (TestMuslInterpArtifacts builds).
+      GOFLAGS: -buildvcs=false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:22.04', glibc: '2.35' }
+          - { image: 'almalinux:8', glibc: '2.28' }
     steps:
       - name: Install gcc
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev
+          else
+            dnf install -y git gcc glibc-devel tar gzip
+          fi
           ldd --version | head -1
           gcc --version | head -1
 
@@ -588,15 +656,15 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
 
-      - name: Run tests
+      - name: Run tests (default profile)
         run: go test -count=1 ./...
 
-      - name: Run tests with external and internal linking
+      - name: Run tests with external and internal linking (-tags goffi_cgo_dl)
         shell: bash
         run: |
           failed=""
-          go test -count=1 -ldflags=-linkmode=external ./... || failed="$failed external"
-          go test -count=1 -ldflags=-linkmode=internal ./... || failed="$failed internal"
+          go test -count=1 -tags goffi_cgo_dl -ldflags=-linkmode=external ./... || failed="$failed external"
+          go test -count=1 -tags goffi_cgo_dl -ldflags=-linkmode=internal ./... || failed="$failed internal"
           if [ -n "$failed" ]; then
             echo "FAIL (-linkmode):$failed"
             exit 1
@@ -604,6 +672,48 @@ jobs:
 
       - name: Run linktest
         run: sh scripts/run-linktest.sh
+
+  # goffi_static removes dynamic loading and goffi_cgo_dl loads through cgo:
+  # a build with both must fail loudly (internal/dl/dl_tag_conflict.go), not
+  # let one tag win. Checked on amd64 and arm64, with and without cgo.
+  tag-conflict:
+    name: Tag conflict - goffi_static + goffi_cgo_dl - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    needs: [lint, formatting]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: true
+
+      - name: Build with both tags must fail, naming the conflict
+        run: |
+          failed=""
+          for cgo in 0 1; do
+            if CGO_ENABLED=$cgo go build -tags goffi_static,goffi_cgo_dl ./... >build.log 2>&1; then
+              echo "cgo=$cgo: built with goffi_static and goffi_cgo_dl"
+              failed="$failed cgo=$cgo"
+            elif ! grep -q goffi_static_and_goffi_cgo_dl_cannot_be_combined build.log; then
+              echo "cgo=$cgo: failed without naming the conflict:"
+              cat build.log
+              failed="$failed cgo=$cgo"
+            else
+              echo "cgo=$cgo: ok"
+              cat build.log
+            fi
+          done
+          if [ -n "$failed" ]; then
+            echo "FAIL:$failed"
+            exit 1
+          fi
 
   # FreeBSD has no GitHub-hosted runner, so it runs in a VM. The cross-compile
   # job proves FreeBSD builds; this job runs the tests there: the call path,
@@ -952,7 +1062,7 @@ jobs:
     name: CI Success
     # android-cross is deliberately absent: Android is a preview platform
     # (see the note above the android-cross job).
-    needs: [lint, lint-targets, formatting, platform-matrix, purego-coexistence, test, test-go-stable, test-glibc-2-35, test-freebsd, test-netbsd, musl-alpine, benchmarks, quality-gate, elf-linking]
+    needs: [lint, lint-targets, formatting, platform-matrix, purego-coexistence, test, test-go-stable, test-cgo-dl, test-older-glibc, link-compat, tag-conflict, test-freebsd, test-netbsd, musl-alpine, benchmarks, quality-gate, elf-linking]
     runs-on: ubuntu-latest
     if: success()
     steps:
@@ -970,7 +1080,10 @@ jobs:
           echo "✅ Tests: PASSED (CGO_ENABLED=0 and CGO_ENABLED=1)"
           echo "   - Linux AMD64 + ARM64, Windows AMD64 + ARM64, macOS ARM64 + AMD64"
           echo "   - Go 1.25 (go.mod minimum) and Go stable"
-          echo "   - Linux AMD64 against glibc 2.35 with gcc (ubuntu:22.04)"
+          echo "✅ goffi_cgo_dl: PASSED (cgo dl bridge on Linux AMD64 + ARM64, Go 1.25 and stable, -race, external and internal linking)"
+          echo "   - against glibc 2.35 (ubuntu:22.04) and 2.28 (almalinux:8) with gcc"
+          echo "✅ Link compat: PASSED (goffi + cgo package + purego in every link mode; Linux under -tags goffi_cgo_dl)"
+          echo "✅ Tag conflict: PASSED (goffi_static + goffi_cgo_dl fails to build)"
           echo "✅ FreeBSD: PASSED (tests in FreeBSD 14 and 15 VMs, amd64)"
           echo "✅ NetBSD: PASSED (tests in a NetBSD 10.2 VM, amd64)"
           echo "✅ Musl/Alpine: PASSED (interpreter + SONAMEs pinned; probe ran in Alpine on amd64 and arm64)"
