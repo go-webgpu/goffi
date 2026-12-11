@@ -83,7 +83,7 @@ CGO_ENABLED=0 go build -gcflags=github.com/go-webgpu/goffi/internal/fakecgo=-std
 | Mode | How | ELF shape | `LoadLibrary` | Typical use |
 |------|-----|-----------|---------------|-------------|
 | **Dynamic FFI** (default) | `CGO_ENABLED=0 go build` | dynamic + `libdl`/`libc` | yes | desktop GPU/GUI |
-| **Musl dynamic** | build on Alpine / `CC=musl-gcc` | dynamic vs musl | yes | Alpine containers with GPU/GUI |
+| **Musl dynamic** | `CGO_ENABLED=0 go build -ldflags="-I /lib/ld-musl-<arch>.so.1"`, or build natively on Alpine | musl loader as `PT_INTERP`; `DT_NEEDED` unchanged (resolved by musl) | yes | Alpine containers with GPU/GUI — [docs/MUSL.md](docs/MUSL.md) |
 | **Static no-FFI** | `CGO_ENABLED=0 go build -tags goffi_static` | fully static (no `PT_INTERP`, no `NEEDED`) | no (`errors.Is(err, ffi.ErrStaticBuild)`) | `FROM scratch`, air-gapped CLI |
 
 ```bash
@@ -415,7 +415,7 @@ if err != nil {
 - goffi + purego: build with `CGO_ENABLED=0 -tags nofakecgo` (see the purego entry below).
 
 **Linux: default builds are dynamically linked** ([#74](https://github.com/go-webgpu/goffi/issues/74))
-- Importing goffi records `libdl`/`libc` via `cgo_import_dynamic` even with `CGO_ENABLED=0`. Use `-tags goffi_static` for a fully static ELF (no runtime `.so` loading), or build against musl for Alpine. See [Linking modes](#linking-modes-linux).
+- Importing goffi records `libdl`/`libc` via `cgo_import_dynamic` even with `CGO_ENABLED=0`. Use `-tags goffi_static` for a fully static ELF (no runtime `.so` loading). For Alpine and other musl systems the only change needed is the interpreter: `-ldflags="-I /lib/ld-musl-<arch>.so.1"` (or build natively there) — see [docs/MUSL.md](docs/MUSL.md). See [Linking modes](#linking-modes-linux).
 
 **Windows: C++ exceptions may crash the program** ([#12516](https://github.com/golang/go/issues/12516))
 - Go runtime limitation, not goffi-specific. Go 1.22+ added partial SEH support ([#58542](https://github.com/golang/go/issues/58542)), but edge cases remain.

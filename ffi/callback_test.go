@@ -1,4 +1,4 @@
-//go:build ((linux && !android) || darwin || freebsd) && (amd64 || arm64)
+//go:build ((linux && !android) || darwin || freebsd || netbsd) && (amd64 || arm64)
 
 package ffi
 
@@ -757,6 +757,12 @@ func BenchmarkNewCallback(b *testing.B) {
 	}
 	// Give the slots back, so a later benchmark or test can register
 	// callbacks even when this run ended with the registry full.
+	//
+	// Rewinding the count cannot hand out a slot that is still live: every
+	// slot at or above base was filled by this benchmark, with a closure
+	// whose trampoline address was never given to C. go test runs all tests
+	// before any benchmark and runs benchmarks one at a time, so nothing else
+	// registers a callback between base being captured and this rewind.
 	b.Cleanup(func() {
 		callbacks.mu.Lock()
 		callbacks.count = base

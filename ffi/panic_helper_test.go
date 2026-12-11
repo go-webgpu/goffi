@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
 
+//go:build (linux || darwin || freebsd || windows) && (amd64 || arm64) && !android && !goffi_static
+
 package ffi
 
 // panicMessage runs f and returns its panic message, or "" if f returns.

@@ -107,3 +107,35 @@ func TestCallback_NamedUnsafePointerArgument(t *testing.T) {
 		t.Fatalf("callback got %p, want %p", unsafe.Pointer(got), want)
 	}
 }
+
+// A named pointer argument type (type P *T) reaches the callback as P, not as
+// the unnamed *T that reflect.NewAt would produce.
+func TestCallback_NamedPointerArgument(t *testing.T) {
+	if structTestLibSkip != "" {
+		t.Skip(structTestLibSkip)
+	}
+	callIt, err := GetSymbol(structTestLib, "cb_call_ptr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, types.SInt64TypeDescriptor,
+		[]*types.TypeDescriptor{types.PointerTypeDescriptor, types.PointerTypeDescriptor}); err != nil {
+		t.Fatal(err)
+	}
+	type intPtr *int64
+	var got intPtr
+	cb := NewCallback(func(p intPtr) int64 {
+		got = p
+		return 1
+	})
+	want := unsafe.Pointer(&namedPointerTarget)
+	var r int64
+	if _, err := CallFunction(&cif, callIt, unsafe.Pointer(&r),
+		[]unsafe.Pointer{unsafe.Pointer(&cb), unsafe.Pointer(&want)}); err != nil {
+		t.Fatal(err)
+	}
+	if unsafe.Pointer(got) != want {
+		t.Fatalf("callback got %p, want %p", unsafe.Pointer(got), want)
+	}
+}
