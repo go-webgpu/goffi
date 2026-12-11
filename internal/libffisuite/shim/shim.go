@@ -294,12 +294,12 @@ func goffiShimClosure(cl *C.ffi_closure) (code C.uintptr_t) {
 	for _, a := range p.args {
 		in = append(in, goType(a))
 	}
-	if p.ret.Kind == types.StructType {
-		unsupported("a closure returning a struct (goffi's NewCallback refuses it)")
-		return 0
-	}
 	if p.ret.Kind != types.VoidType {
 		out = append(out, goType(p.ret))
+	}
+	if p.ret.Kind == types.StructType && (out[0].Size() != p.ret.Size || uintptr(out[0].Align()) != p.ret.Alignment) {
+		unsupported(fmt.Sprintf("a closure returning a struct laid out by hand (size %d, alignment %d): goffi's NewCallback takes Go types, which can't express it", p.ret.Size, p.ret.Alignment))
+		return 0
 	}
 	for i, a := range p.args {
 		if a.Kind == types.StructType && (in[i].Size() != a.Size || uintptr(in[i].Align()) != a.Alignment) {
