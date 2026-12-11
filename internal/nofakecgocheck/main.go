@@ -4,15 +4,15 @@
 // Command nofakecgocheck loads libc, looks up strlen in the global scope and
 // calls a function pointer that did not come from GetSymbol. Built with
 // CGO_ENABLED=0 -tags nofakecgo and no other cgo runtime in the binary, all
-// three must return the nofakecgo error instead of the process dying in
+// three must return ffi.ErrNoCgoRuntime instead of the process dying in
 // runtime.cgocall. CI runs it that way.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 	"unsafe"
 
 	"github.com/go-webgpu/goffi/ffi"
@@ -30,6 +30,8 @@ func main() {
 		name = "/usr/lib/libSystem.B.dylib"
 	case "freebsd":
 		name = "libc.so.7"
+	case "netbsd":
+		name = "libc.so.12"
 	}
 	_, loadErr := ffi.LoadLibrary(name)
 	fmt.Println("LoadLibrary:", loadErr)
@@ -42,7 +44,7 @@ func main() {
 	}
 	fmt.Println("CallFunction:", callErr)
 	for _, err := range []error{loadErr, symErr, callErr} {
-		if err == nil || !strings.Contains(err.Error(), "nofakecgo") {
+		if !errors.Is(err, ffi.ErrNoCgoRuntime) {
 			os.Exit(1)
 		}
 	}
