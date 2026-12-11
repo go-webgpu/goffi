@@ -279,7 +279,14 @@ func checkLayout(t *types.TypeDescriptor) string {
 		if reason := checkLayout(m); reason != "" {
 			return "struct member: " + reason
 		}
-		end = align(end, typeAlign(m))
+		a := typeAlign(m)
+		if t.Alignment > 0 && t.Alignment < a {
+			// The struct's own alignment caps its members', as
+			// #pragma pack(n) does: the README's packed {char; int32_t},
+			// {Size 5, Alignment 1} with the predefined descriptors, is valid.
+			a = t.Alignment
+		}
+		end = align(end, a)
 		end += m.Size
 		if end > maxTypeSize {
 			return "struct members exceed 1 GiB"

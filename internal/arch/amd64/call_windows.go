@@ -97,6 +97,12 @@ func (i *Implementation) Execute(
 			case 8:
 				args[slot] = *(*uintptr)(avalue[idx])
 			default:
+				// A CallInterface filled in by hand skips the size check in
+				// ffi.PrepareCallInterface, and make panics on a huge size.
+				if argType.Size > 1<<30 {
+					return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the 1 GiB the Windows call path supports",
+						argType.Size)
+				}
 				cp := make([]byte, argType.Size)
 				copy(cp, unsafe.Slice((*byte)(avalue[idx]), argType.Size))
 				copies = append(copies, cp)

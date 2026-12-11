@@ -44,6 +44,12 @@ func TestPrepareCallInterface_RejectsBadLayouts(t *testing.T) {
 	ok := map[string]*types.TypeDescriptor{
 		"packed {u8, i32}": {Kind: types.StructType, Size: 5, Alignment: 1, Members: []*types.TypeDescriptor{
 			types.UInt8TypeDescriptor, {Kind: types.SInt32Type, Size: 4, Alignment: 1}}},
+		// The README's form: Size and Alignment on the struct, predefined
+		// member descriptors. The struct's alignment caps its members'.
+		"packed {u8, i32}, README form": {Kind: types.StructType, Size: 5, Alignment: 1, Members: []*types.TypeDescriptor{
+			types.UInt8TypeDescriptor, types.SInt32TypeDescriptor}},
+		"pack(2) {u8, i32}": {Kind: types.StructType, Size: 6, Alignment: 2, Members: []*types.TypeDescriptor{
+			types.UInt8TypeDescriptor, types.SInt32TypeDescriptor}},
 		"opaque 16-byte blob":   {Kind: types.StructType, Size: 16, Alignment: 8},
 		"computed from members": {Kind: types.StructType, Members: []*types.TypeDescriptor{u32, types.DoubleTypeDescriptor}},
 		// Alignment 0 means "not given"; existing callers fill descriptors so.
@@ -54,6 +60,10 @@ func TestPrepareCallInterface_RejectsBadLayouts(t *testing.T) {
 		var cif types.CallInterface
 		if err := PrepareCallInterface(&cif, types.DefaultCall, types.VoidTypeDescriptor, []*types.TypeDescriptor{td}); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+		var rcif types.CallInterface
+		if err := PrepareCallInterface(&rcif, types.DefaultCall, td, nil); err != nil {
+			t.Errorf("%s as result: %v", name, err)
 		}
 	}
 
