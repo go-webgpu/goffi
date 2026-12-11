@@ -114,6 +114,32 @@ func classifyEightbyte(t *types.TypeDescriptor, startOff, endOff uintptr) bool {
 	return s.field[eb] && !s.integer[eb]
 }
 
+// packAlign returns the alignment that caps the members of struct t, or 0
+// for none. A packed struct's own alignment caps its members', as
+// #pragma pack(n) and __attribute__((packed)) do: a packed {char; int32_t}
+// given as {Size 5, Alignment 1} with the predefined descriptors has the
+// int32_t at offset 1. The cap applies only when the members laid out at
+// their own alignments do not fit in Size, which is what packing changes.
+// A struct whose Alignment is merely set too small, such as
+// {int32_t; int64_t} as {Size 16, Alignment 4}, keeps its natural layout.
+func packAlign(t *types.TypeDescriptor) uintptr {
+	if t.Alignment == 0 || t.Size == 0 {
+		return 0
+	}
+	var end uintptr
+	for _, m := range t.Members {
+		if m == nil {
+			continue
+		}
+		a := memberAlign(m)
+		end = (end+a-1)&^(a-1) + m.Size
+	}
+	if end <= t.Size {
+		return 0
+	}
+	return t.Alignment
+}
+
 // sysvStruct is what one walk over the scalar members of a struct finds:
 // whether a member is unaligned, which makes the struct MEMORY class, and for
 // each of the first two eightbytes whether a member starts in it and whether
@@ -129,9 +155,11 @@ type sysvStruct struct {
 
 // walk visits the non-struct members of struct t, placed at base, nested
 // structs included. Offsets follow each member's alignment, or its natural
-// alignment when Alignment is 0, capped at the struct's own alignment when
-// that is given, as in C and as PrepareCallInterface lays the struct out.
+// alignment when Alignment is 0, capped as packAlign says, as in C.
 func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
+	// packAlign walks the members once more, so it runs only for a struct
+	// whose Alignment is below a member's: never for a natural struct.
+	packCap, capKnown := uintptr(0), false
 	var offset uintptr
 	for _, m := range t.Members {
 		if m == nil {
@@ -139,11 +167,12 @@ func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
 		}
 		a := memberAlign(m)
 		if t.Alignment > 0 && t.Alignment < a {
-			// The struct's own alignment caps its members', as
-			// #pragma pack(n) and __attribute__((packed)) do: a packed
-			// {char; int32_t} given as {Size 5, Alignment 1} has the
-			// int32_t at offset 1.
-			a = t.Alignment
+			if !capKnown {
+				packCap, capKnown = packAlign(t), true
+			}
+			if packCap > 0 && packCap < a {
+				a = packCap
+			}
 		}
 		offset = (offset + a - 1) &^ (a - 1)
 		off := base + offset

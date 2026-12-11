@@ -27,6 +27,8 @@ struct tagged nat_ret_tagged(int64_t seed) { struct tagged s = { (uint8_t)seed, 
 struct __attribute__((packed)) pci { int8_t c; int32_t i; };  /* 5 bytes, int32 at 1: MEMORY class */
 int64_t nat_take_pci(int64_t a, struct pci s, int64_t b) { return a*1000000 + s.c*1000 + s.i*10 + b; }
 struct pci nat_ret_pci(int64_t a, int64_t seed) { struct pci s = { (int8_t)a, (int32_t)seed }; return s; }
+struct iq { int32_t a; int64_t b; };  /* 16 bytes, natural, INTEGER class */
+int64_t nat_take_iq(int64_t x, struct iq s, int64_t y) { return x*1000000 + s.a*1000 + s.b*10 + y; }
 struct f4 { float v[4]; };    /* SSE, SSE */
 struct d2 { double v[2]; };   /* SSE, SSE */
 double nat_sum_f4(struct f4 s) { return s.v[0] + s.v[1] + s.v[2] + s.v[3]; }
@@ -228,5 +230,29 @@ func TestPackedCheck_FloatArrayMemberIsSSE(t *testing.T) {
 	}
 	if out != [4]float32{1, 2, 3, 4} {
 		t.Errorf("nat_ret_f4() = %v, want [1 2 3 4]", out)
+	}
+}
+
+// A natural struct whose Alignment is set smaller than its members' (here 4
+// and 1 for {int32_t; int64_t}) is a wrong descriptor, but its Size of 16
+// fits only the natural layout, which main used. It must not be read as
+// packed: that would put the int64_t at offset 4 and pass the struct in
+// memory.
+func TestPackedCheck_TooSmallAlignmentKeepsNaturalLayout(t *testing.T) {
+	lib := naturalLayoutLib(t)
+	type iq struct {
+		a int32
+		b int64
+	}
+	v := iq{a: 3, b: 4}
+	want := int64(7*1000000 + 3*1000 + 4*10 + 8)
+	for _, align := range []uintptr{8, 4, 1} {
+		td := &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: align, Members: []*types.TypeDescriptor{
+			types.SInt32TypeDescriptor,
+			types.SInt64TypeDescriptor,
+		}}
+		if got := naturalLayoutTake(t, lib, "nat_take_iq", td, unsafe.Pointer(&v)); got != want {
+			t.Errorf("Alignment %d: nat_take_iq = %d, want %d", align, got, want)
+		}
 	}
 }
