@@ -75,8 +75,8 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 }
 
 // sysvHasUnalignedMember reports whether struct t has a scalar member, at any
-// nesting depth, whose offset is not a multiple of its size, as in a packed
-// struct { char c; int i; }. System V AMD64 ABI §3.2.3: such an object has
+// nesting depth, whose offset is not a multiple of the natural alignment of
+// its kind, as in a packed struct { char c; int i; }. System V AMD64 ABI §3.2.3: such an object has
 // class MEMORY, so it is passed on the stack and returned through a hidden
 // pointer whatever its size. ffi's TestPackedStructs_MatchGCCAndClang checks
 // 48 layouts against both compilers. They disagree on three, which goffi
@@ -88,7 +88,7 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 func sysvHasUnalignedMember(t *types.TypeDescriptor) bool {
 	unaligned := false
 	walkScalarMembers(t, 0, func(off uintptr, m *types.TypeDescriptor) bool {
-		if m.Size > 0 && off%m.Size != 0 {
+		if off%naturalAlign(m) != 0 {
 			unaligned = true
 			return false
 		}
@@ -126,8 +126,8 @@ func classifyEightbyte(t *types.TypeDescriptor, startOff, endOff uintptr) bool {
 
 // walkScalarMembers calls fn with the offset (from base) of every non-struct
 // member of struct t, nested structs included, in layout order, until fn
-// returns false. Offsets follow each member's alignment, as
-// PrepareCallInterface lays the struct out. It returns false when fn stopped
+// returns false. Offsets follow each member's alignment, or its natural
+// alignment when Alignment is 0, as in C. It returns false when fn stopped
 // the walk.
 func walkScalarMembers(t *types.TypeDescriptor, base uintptr, fn func(off uintptr, m *types.TypeDescriptor) bool) bool {
 	var offset uintptr
@@ -135,9 +135,8 @@ func walkScalarMembers(t *types.TypeDescriptor, base uintptr, fn func(off uintpt
 		if m == nil {
 			continue
 		}
-		if m.Alignment > 0 {
-			offset = (offset + m.Alignment - 1) &^ (m.Alignment - 1)
-		}
+		a := memberAlign(m)
+		offset = (offset + a - 1) &^ (a - 1)
 		if m.Kind == types.StructType {
 			if !walkScalarMembers(m, base+offset, fn) {
 				return false
@@ -181,4 +180,38 @@ func classifyArgumentAMD64(t *types.TypeDescriptor, abi types.CallingConvention)
 		res.GPRCount = int(math.Ceil(float64(t.Size) / 8))
 	}
 	return res
+}
+
+// naturalAlign is the alignment C gives a value of t's kind, the one a member
+// is checked against for MEMORY class. The kind decides, not the size: a
+// member of a scalar kind may stand for an array of it (uint8_t data[7] as a
+// 7-byte UInt8Type), whose alignment is the element's. A struct takes the
+// largest alignment of its members.
+func naturalAlign(t *types.TypeDescriptor) uintptr {
+	switch t.Kind {
+	case types.UInt16Type, types.SInt16Type:
+		return 2
+	case types.IntType, types.UInt32Type, types.SInt32Type, types.FloatType:
+		return 4
+	case types.UInt64Type, types.SInt64Type, types.DoubleType, types.PointerType:
+		return 8
+	case types.StructType:
+		a := uintptr(1)
+		for _, m := range t.Members {
+			if m != nil {
+				a = max(a, memberAlign(m))
+			}
+		}
+		return a
+	}
+	return 1
+}
+
+// memberAlign is where walkScalarMembers places member m: its Alignment, or
+// its natural alignment when Alignment is 0 ("not given").
+func memberAlign(m *types.TypeDescriptor) uintptr {
+	if m.Alignment > 0 {
+		return m.Alignment
+	}
+	return naturalAlign(m)
 }
