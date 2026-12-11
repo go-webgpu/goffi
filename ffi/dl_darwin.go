@@ -6,7 +6,7 @@
 // ✅ syscall6 (internal/syscall) - Core C function calls (~30ns overhead)
 // ✅ Dlopen (internal/dl) - Library loading via runtime.cgocall
 // ✅ Dlsym (internal/dl) - Symbol resolution via 4-layer architecture
-// ✅ Dlclose (internal/dl) - Library unloading
+// ✅ Dlclose (internal/dl) - no-op: libraries stay loaded (see FreeLibrary)
 //
 // Architecture: Four-layer approach using runtime.cgocall + JMP stubs
 // The implementation is IDENTICAL to Linux because both platforms use
@@ -52,7 +52,8 @@ const (
 //	}
 //	defer ffi.FreeLibrary(handle)
 //
-// Note: Always pair LoadLibrary with FreeLibrary to prevent resource leaks.
+// FreeLibrary does not unload the library on this platform; pair the two
+// calls anyway so the code stays correct on Windows.
 func LoadLibrary(name string) (unsafe.Pointer, error) {
 	if err := checkCName("load", name); err != nil {
 		return nil, err
@@ -114,17 +115,19 @@ func GetSymbol(handle unsafe.Pointer, name string) (unsafe.Pointer, error) {
 	return unsafe.Pointer(fnPtr), nil
 }
 
-// FreeLibrary unloads a previously loaded library using dlclose.
+// FreeLibrary releases a library handle returned by LoadLibrary.
 //
-// This function decrements the reference count of the loaded library. When the
-// reference count reaches zero, the library is unloaded from memory.
+// On Linux, macOS, FreeBSD and NetBSD the library currently stays loaded for
+// the life of the process: FreeLibrary does not call dlclose, so function
+// pointers and callbacks into the library stay valid (as on Android, where
+// goffi loads with RTLD_NODELETE). Calling it keeps code portable to Windows,
+// where it calls FreeLibrary and the library may be unloaded.
 //
 // Parameters:
 //   - handle: Library handle from LoadLibrary (can be nil)
 //
 // Returns:
-//   - nil on success
-//   - Error if the library could not be unloaded
+//   - nil (the library is not unloaded on this platform)
 //
 // Example:
 //
@@ -135,8 +138,8 @@ func GetSymbol(handle unsafe.Pointer, name string) (unsafe.Pointer, error) {
 //	defer ffi.FreeLibrary(handle)
 //
 // Safety:
-//   - Do not use function pointers obtained from this library after FreeLibrary
-//   - Always pair LoadLibrary with FreeLibrary to prevent resource leaks
+//   - Portable code must not use function pointers obtained from this library
+//     after FreeLibrary (Windows unloads it)
 //   - Safe to call with nil handle (returns nil without error)
 func FreeLibrary(handle unsafe.Pointer) error {
 	if handle == nil {

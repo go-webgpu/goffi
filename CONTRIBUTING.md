@@ -215,8 +215,7 @@ goffi/
 │   ├── arch/                # ABI classification and argument packing (amd64, arm64)
 │   ├── syscall/             # Assembly call path + errno capture (System V amd64, arm64)
 │   ├── dl/                  # dlopen/dlsym/dlerror bindings (Unix)
-│   ├── fakecgo/             # cgo runtime for CGO_ENABLED=0 (Unix)
-│   └── runtime/             # Legacy Linux asmcgocall hook (not imported by any package)
+│   └── fakecgo/             # cgo runtime for CGO_ENABLED=0 (Unix)
 ├── scripts/                 # check-spdx, ELF/Android/FreeBSD checks
 ├── CHANGELOG.md             # Version history
 ├── ROADMAP.md               # Development roadmap

@@ -237,18 +237,17 @@ handle, err := ffi.LoadLibrary(libName)
 **Risk**: Leaking library handles or excessive FFI calls can exhaust resources.
 
 **Mitigation**:
-- ✅ `FreeLibrary()` provided for cleanup
-- ✅ Documentation emphasizes `defer ffi.FreeLibrary(handle)`
+- ✅ `FreeLibrary()` unloads the library on Windows; on Unix and Android libraries stay loaded for the life of the process
 - ✅ Context support (`CallFunctionContext`) — checked before the call starts; a C function that is already running cannot be interrupted
 
 **User Best Practices**:
 ```go
-// ✅ ALWAYS use defer to free libraries
+// ✅ Pair LoadLibrary with FreeLibrary (unloads on Windows)
 handle, err := ffi.LoadLibrary("mylib.dll")
 if err != nil {
     return err
 }
-defer ffi.FreeLibrary(handle) // Prevent leaks
+defer ffi.FreeLibrary(handle)
 
 // ✅ Use context for timeouts
 ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
