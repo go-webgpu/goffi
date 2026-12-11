@@ -1,0 +1,10 @@
+# Cases of TestABIConformance_Generated that once failed, checked on every
+# run whatever GOFFI_ABI_SEED is. One per line: seed, case, and the
+# prototype the generator gives that case. A change to the generator's
+# random draws moves cases, and the prototype check reports it.
+#
+# To add one: copy "seed N case K" and the prototype from the failure.
+
+# A natural struct inside a packed one, read as packed: its uint16_t moved to
+# offset 1 and the struct went to memory (#130 before 0d2e5b3).
+3 2 uint8_t f2(struct s12 a0, int16_t a1, void * a2, void * a3, int64_t a4, uint8_t a5, uint8_t *out)

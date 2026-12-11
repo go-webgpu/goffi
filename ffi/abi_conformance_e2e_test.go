@@ -37,6 +37,9 @@ import (
 // still run. A signature over a documented platform limit
 // (ErrTooManyArguments) counts as unsupported, not as a failure.
 //
+// The "corpus" subtest also runs every case in testdata/abi_corpus.txt:
+// cases that once failed, kept so they keep being checked whatever the seed.
+//
 //	GOFFI_ABI_SEED=<n>|random   generator seed (default 1)
 //	GOFFI_ABI_CASES=<n>         number of functions (default 400, 100 with -short)
 //	GOFFI_ABI_KEEP=<dir>        write the generated C source there
@@ -46,10 +49,39 @@ func TestABIConformance_Generated(t *testing.T) {
 		return
 	}
 	seed, n := abiParams(t)
+	compilers := abiCompilers(t)
+	t.Run("seed", func(t *testing.T) {
+		t.Logf("seed %d, %d functions; reproduce with GOFFI_ABI_SEED=%d GOFFI_ABI_CASES=%d", seed, n, seed, n)
+		abiRun(t, compilers, seed, n, nil)
+	})
+	t.Run("corpus", func(t *testing.T) {
+		for _, e := range abiCorpus(t) {
+			cases := newGenerator(e.seed).cases(e.id + 1)
+			if got := cases[e.id].prototype(); got != e.proto {
+				t.Errorf("abi_corpus.txt:%d: the generator changed: seed %d case %d is now\n\t%s\nfind the case again with its old commit and update the line",
+					e.line, e.seed, e.id, got)
+				continue
+			}
+			t.Run(fmt.Sprintf("seed%d_f%d", e.seed, e.id), func(t *testing.T) {
+				abiRun(t, compilers, e.seed, e.id+1, []int{e.id})
+			})
+		}
+	})
+}
+
+// abiRun generates n cases from seed and checks them, or only the cases in
+// only when it is not nil, with each compiler.
+func abiRun(t *testing.T, compilers []string, seed uint64, n int, only []int) {
+	t.Helper()
 	g := newGenerator(seed)
 	cases := g.cases(n)
-
-	compilers := abiCompilers(t)
+	if only != nil {
+		var picked []genCase
+		for _, id := range only {
+			picked = append(picked, cases[id])
+		}
+		cases = picked
+	}
 	dir := os.Getenv("GOFFI_ABI_KEEP")
 	if dir == "" {
 		dir = t.TempDir()
@@ -62,9 +94,6 @@ func TestABIConformance_Generated(t *testing.T) {
 	if err := os.WriteFile(src, []byte(g.cSource(cases)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("seed %d, %d functions, %d struct types; reproduce with GOFFI_ABI_SEED=%d GOFFI_ABI_CASES=%d",
-		seed, n, len(g.structs), seed, n)
-
 	for _, cc := range compilers {
 		t.Run(filepath.Base(cc), func(t *testing.T) {
 			so := filepath.Join(dir, "libabi_"+filepath.Base(cc)+abiLibExt())
@@ -76,9 +105,45 @@ func TestABIConformance_Generated(t *testing.T) {
 				t.Fatal(err)
 			}
 			abiCheckLayouts(t, lib, g.structs)
-			abiCheckCalls(t, so, seed, cases)
+			abiCheckCalls(t, so, seed, n, cases)
 		})
 	}
+}
+
+type abiCorpusEntry struct {
+	line  int
+	seed  uint64
+	id    int
+	proto string
+}
+
+// abiCorpus reads testdata/abi_corpus.txt: "seed case prototype" per line,
+// # for comments. The prototype shows when a change to the generator has
+// moved a case, since the generator's random draws decide every case.
+func abiCorpus(t *testing.T) []abiCorpusEntry {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "abi_corpus.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []abiCorpusEntry
+	for i, l := range strings.Split(string(data), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		f := strings.SplitN(l, " ", 3)
+		if len(f) != 3 {
+			t.Fatalf("abi_corpus.txt:%d: want \"seed case prototype\"", i+1)
+		}
+		seed, err1 := strconv.ParseUint(f[0], 10, 64)
+		id, err2 := strconv.Atoi(f[1])
+		if err1 != nil || err2 != nil || id < 0 {
+			t.Fatalf("abi_corpus.txt:%d: bad seed or case", i+1)
+		}
+		out = append(out, abiCorpusEntry{i + 1, seed, id, f[2]})
+	}
+	return out
 }
 
 // abiCompilers returns the C compilers for this architecture, each once.
@@ -233,16 +298,23 @@ func abiCheckLayouts(t *testing.T, lib unsafe.Pointer, structs []*genType) {
 
 // abiCheckCalls runs the call checks in child processes, restarting after a
 // crash with the next case, and reports the results by feature.
-func abiCheckCalls(t *testing.T, so string, seed uint64, cases []genCase) {
+func abiCheckCalls(t *testing.T, so string, seed uint64, n int, cases []genCase) {
 	t.Helper()
+	byID := map[int]genCase{}
+	ids := make([]string, len(cases))
+	for i, c := range cases {
+		byID[c.id] = c
+		ids[i] = strconv.Itoa(c.id)
+	}
 	failed := map[int]string{}
 	unsupported := map[int]bool{}
-	for from := 0; from < len(cases); {
+	for from := 0; from <= cases[len(cases)-1].id; {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestABIConformance_Generated$", "-test.count=1")
 		cmd.Env = append(os.Environ(),
 			"GOFFI_ABI_CHILD="+so,
 			"GOFFI_ABI_SEED="+strconv.FormatUint(seed, 10),
-			"GOFFI_ABI_CASES="+strconv.Itoa(len(cases)),
+			"GOFFI_ABI_CASES="+strconv.Itoa(n),
+			"GOFFI_ABI_ONLY="+strings.Join(ids, ","),
 			"GOFFI_ABI_FROM="+strconv.Itoa(from))
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -281,17 +353,17 @@ func abiCheckCalls(t *testing.T, so string, seed uint64, cases []genCase) {
 		from = started + 1
 	}
 
-	ids := make([]int, 0, len(failed))
+	bad := make([]int, 0, len(failed))
 	for id := range failed {
-		ids = append(ids, id)
+		bad = append(bad, id)
 	}
-	slices.Sort(ids)
-	for i, id := range ids {
+	slices.Sort(bad)
+	for i, id := range bad {
 		if i == 25 {
-			t.Errorf("... and %d more", len(ids)-i)
+			t.Errorf("... and %d more", len(bad)-i)
 			break
 		}
-		t.Errorf("%s\n\t%s", cases[id].prototype(), failed[id])
+		t.Errorf("seed %d case %d: %s\n\t%s", seed, id, byID[id].prototype(), failed[id])
 	}
 
 	// By feature: the start of a compliance table.
@@ -325,11 +397,20 @@ func abiCheckCalls(t *testing.T, so string, seed uint64, cases []genCase) {
 	t.Log(b.String())
 }
 
-// abiChild runs the call checks from GOFFI_ABI_FROM on and prints one line
-// per case to stdout, "start" before each call so a crash can be placed.
+// abiChild runs the call checks for the cases in GOFFI_ABI_ONLY from case
+// GOFFI_ABI_FROM on and prints one line per case to stdout, "start" before
+// each call so a crash can be placed.
 func abiChild(t *testing.T) {
 	seed, n := abiParams(t)
 	from, _ := strconv.Atoi(os.Getenv("GOFFI_ABI_FROM"))
+	only := map[int]bool{}
+	for _, f := range strings.Split(os.Getenv("GOFFI_ABI_ONLY"), ",") {
+		id, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatalf("GOFFI_ABI_ONLY: %v", err)
+		}
+		only[id] = true
+	}
 	g := newGenerator(seed)
 	cases := g.cases(n)
 	lib, err := LoadLibrary(os.Getenv("GOFFI_ABI_CHILD"))
@@ -351,7 +432,10 @@ func abiChild(t *testing.T) {
 		oracle[a] = l
 		return l
 	}
-	for _, c := range cases[from:] {
+	for _, c := range cases {
+		if c.id < from || !only[c.id] {
+			continue
+		}
 		fmt.Printf("abi: start %d\n", c.id)
 		switch msg, err := abiCall(lib, c, leavesOf); {
 		case errors.Is(err, ErrTooManyArguments):
