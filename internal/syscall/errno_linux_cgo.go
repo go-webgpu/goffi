@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The Goffi Authors
 
-//go:build linux && cgo && (amd64 || arm64) && !goffi_static
+//go:build linux && cgo && (android || goffi_cgo_dl) && (amd64 || arm64) && !goffi_static
 
 package syscall
 

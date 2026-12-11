@@ -1,4 +1,4 @@
-//go:build ((linux && !cgo) || darwin || freebsd || netbsd) && arm64 && !goffi_static
+//go:build ((linux && !(cgo && (android || goffi_cgo_dl))) || darwin || freebsd || netbsd) && arm64 && !goffi_static
 
 #include "textflag.h"
 

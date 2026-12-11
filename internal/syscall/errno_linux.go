@@ -1,4 +1,4 @@
-//go:build linux && !android && !cgo && (amd64 || arm64) && !goffi_static
+//go:build linux && !android && !(cgo && goffi_cgo_dl) && (amd64 || arm64) && !goffi_static
 
 package syscall
 

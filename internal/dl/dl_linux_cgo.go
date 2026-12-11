@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The Goffi Authors
 
-//go:build linux && cgo && (amd64 || arm64) && !goffi_static
+//go:build linux && cgo && (android || goffi_cgo_dl) && (amd64 || arm64) && !goffi_static
 
 package dl
 
@@ -59,12 +59,12 @@ import "C"
 
 import "fmt"
 
-// Dlopen uses an ordinary cgo call on Linux and Android when cgo is enabled.
-// A cgo binary is linked externally whenever something asks for it (-race,
-// -linkmode=external, a cgo package that cannot be linked internally), and
-// the external linker cannot resolve a hand-written branch to a
-// cgo_import_dynamic symbol (SDYNIMPORT). The API and error semantics are
-// the same as the no-cgo implementation's.
+// Dlopen uses an ordinary cgo call on Android when cgo is enabled, and on
+// Linux under -tags goffi_cgo_dl. A cgo binary is linked externally whenever
+// something asks for it (-linkmode=external, c-shared, c-archive, another cgo
+// package that cannot be linked internally), and the external linker cannot
+// resolve a hand-written branch to a cgo_import_dynamic symbol (SDYNIMPORT,
+// #72). The API and error semantics are the same as the default profile's.
 func Dlopen(path string, mode int) (uintptr, error) {
 	cpath := C.CString(path)
 	defer C.goffi_cgo_free(cpath)
