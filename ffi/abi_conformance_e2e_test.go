@@ -127,6 +127,9 @@ func abiRun(t *testing.T, compilers []string, seed uint64, n int, only []int) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Unload it before the temporary directory is removed: Windows
+			// cannot delete a loaded DLL.
+			t.Cleanup(func() { _ = FreeLibrary(lib) })
 			abiCheckLayouts(t, lib, g.structs)
 			abiCheckCalls(t, cc, so, seed, n, cases)
 		})
