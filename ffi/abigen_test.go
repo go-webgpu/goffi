@@ -41,6 +41,11 @@ var genScalars = []genScalar{
 	{"void *", 8, types.PointerTypeDescriptor},
 }
 
+// genBool is C's _Bool, passed as a one-byte integer holding 0 or 1. It is
+// drawn only for arguments and results, where its value matters to the
+// callee: as a struct member it is one byte like uint8_t.
+var genBool = genScalar{"_Bool", 1, types.UInt8TypeDescriptor}
+
 // genType is a scalar or a struct. For a struct, pack is 0 for the natural
 // layout, 1 for __attribute__((packed)), and 2 or 4 for #pragma pack(n).
 // capped selects how the descriptor of a packed struct is written: members
@@ -73,6 +78,8 @@ type genLeaf struct {
 	off  uintptr
 	size uintptr
 }
+
+func (t *genType) isBool() bool { return t.scalar == &genBool }
 
 func (t *genType) natAlign() uintptr {
 	if t.scalar != nil {
@@ -321,11 +328,19 @@ func (g *generator) structType(depth int, o structOpts) *genType {
 	return t
 }
 
+// argScalar is a scalar argument or result: _Bool now and then.
+func (g *generator) argScalar() *genType {
+	if g.r.IntN(12) == 0 {
+		return &genType{scalar: &genBool, size: 1, align: 1}
+	}
+	return g.scalar()
+}
+
 func (g *generator) argType() *genType {
 	if g.r.IntN(10) < 4 {
 		return g.structType(0, structOpts{})
 	}
-	return g.scalar()
+	return g.argScalar()
 }
 
 // vaScalars are the scalar types a variadic argument can have: C promotes
@@ -346,7 +361,7 @@ func (g *generator) cbArgType() *genType {
 	if g.r.IntN(10) < 3 {
 		return g.structType(0, structOpts{natural: true})
 	}
-	return g.scalar()
+	return g.argScalar()
 }
 
 func (g *generator) cases(n int) []genCase {
@@ -361,8 +376,12 @@ func (g *generator) cases(n int) []genCase {
 		}
 		switch x := g.r.IntN(10); {
 		case x < 2:
-		case x < 6 || c.kind == callbackCall: // callbacks return scalars
-			c.ret = g.scalar()
+		case x < 6, c.kind == callbackCall && x < 8:
+			c.ret = g.argScalar()
+		case c.kind == callbackCall:
+			// goffi's callbacks return no structs: these count as
+			// unsupported, so the gap shows in the results.
+			c.ret = g.structType(0, structOpts{natural: true})
 		default:
 			c.ret = g.structType(0, structOpts{})
 		}
@@ -469,7 +488,11 @@ func (g *generator) cSource(cases []genCase) string {
 				fmt.Fprintf(&b, "\t{ %s w = a%d; memcpy(out + o, &w, 4); o += 4; }\n", w, i)
 			}
 		}
-		if c.ret != nil {
+		switch {
+		case c.ret == nil:
+		case c.ret.isBool():
+			fmt.Fprintf(&b, "\treturn %d;\n", c.retSeed()&1)
+		default:
 			fmt.Fprintf(&b, "\t%s r;\n\tfill(&r, sizeof r, %d);\n\treturn r;\n", c.ret.cName(), c.retSeed())
 		}
 		b.WriteString("}\n\n")
@@ -483,7 +506,11 @@ func (g *generator) cCallback(b *strings.Builder, c genCase) {
 	fmt.Fprintf(b, "EXPORT %s {\n", c.prototype())
 	names := make([]string, len(c.args))
 	for i, a := range c.args {
-		fmt.Fprintf(b, "\t%s a%d;\n\tfill(&a%[2]d, sizeof a%[2]d, %d);\n", a.cName(), i, c.argSeed(i))
+		if a.isBool() {
+			fmt.Fprintf(b, "\t_Bool a%d = %d;\n", i, c.argSeed(i)&1)
+		} else {
+			fmt.Fprintf(b, "\t%s a%d;\n\tfill(&a%[2]d, sizeof a%[2]d, %d);\n", a.cName(), i, c.argSeed(i))
+		}
 		names[i] = fmt.Sprintf("a%d", i)
 	}
 	if c.ret == nil {

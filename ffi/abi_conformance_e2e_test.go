@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,7 @@ import (
 //	GOFFI_ABI_SEED=<n>|random   generator seed (default 1)
 //	GOFFI_ABI_CASES=<n>         number of functions (default 400, 100 with -short)
 //	GOFFI_ABI_KEEP=<dir>        write the generated C source there
+//	GOFFI_ABI_REPORT=<file>     append the results by feature, in Markdown
 func TestABIConformance_Generated(t *testing.T) {
 	if os.Getenv("GOFFI_ABI_CHILD") != "" {
 		abiChild(t)
@@ -126,7 +128,7 @@ func abiRun(t *testing.T, compilers []string, seed uint64, n int, only []int) {
 				t.Fatal(err)
 			}
 			abiCheckLayouts(t, lib, g.structs)
-			abiCheckCalls(t, so, seed, n, cases)
+			abiCheckCalls(t, cc, so, seed, n, cases)
 		})
 	}
 }
@@ -319,7 +321,7 @@ func abiCheckLayouts(t *testing.T, lib unsafe.Pointer, structs []*genType) {
 
 // abiCheckCalls runs the call checks in child processes, restarting after a
 // crash with the next case, and reports the results by feature.
-func abiCheckCalls(t *testing.T, so string, seed uint64, n int, cases []genCase) {
+func abiCheckCalls(t *testing.T, cc, so string, seed uint64, n int, cases []genCase) {
 	t.Helper()
 	byID := map[int]genCase{}
 	ids := make([]string, len(cases))
@@ -329,6 +331,7 @@ func abiCheckCalls(t *testing.T, so string, seed uint64, n int, cases []genCase)
 	}
 	failed := map[int]string{}
 	unsupported := map[int]bool{}
+	reasons := map[string]int{}
 	for from := 0; from <= cases[len(cases)-1].id; {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestABIConformance_Generated$", "-test.count=1")
 		cmd.Env = append(os.Environ(),
@@ -355,6 +358,9 @@ func abiCheckCalls(t *testing.T, so string, seed uint64, n int, cases []genCase)
 			case "unsupported":
 				id, _ := strconv.Atoi(f[2])
 				unsupported[id] = true
+				if len(f) > 3 {
+					reasons[abiReason(f[3])]++
+				}
 				started = -1
 			case "fail":
 				id, _ := strconv.Atoi(f[2])
@@ -405,8 +411,11 @@ func abiCheckCalls(t *testing.T, so string, seed uint64, n int, cases []genCase)
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "calls: %d functions, %d fail, %d unsupported (over a platform limit)\n",
+	fmt.Fprintf(&b, "calls: %d functions, %d fail, %d unsupported (a documented goffi limit)\n",
 		len(cases), len(failed), len(unsupported))
+	for r, n := range reasons {
+		fmt.Fprintf(&b, "\tunsupported: %d × %s\n", n, r)
+	}
 	names := make([]string, 0, len(byFeature))
 	for f := range byFeature {
 		names = append(names, f)
@@ -416,6 +425,31 @@ func abiCheckCalls(t *testing.T, so string, seed uint64, n int, cases []genCase)
 		fmt.Fprintf(&b, "\t%-22s %4d cases %4d fail %4d unsupported\n", f, byFeature[f].n, byFeature[f].bad, byFeature[f].unsup)
 	}
 	t.Log(b.String())
+
+	// GOFFI_ABI_REPORT=<file> appends the same table in Markdown, for
+	// docs/ABI_COMPLIANCE.md.
+	if path := os.Getenv("GOFFI_ABI_REPORT"); path != "" {
+		v, _ := exec.Command(cc, "--version").Output()
+		var m strings.Builder
+		fmt.Fprintf(&m, "\n#### %s/%s, %s\n\nSeed %d, %d functions: %d fail, %d unsupported.\n\n",
+			runtime.GOOS, runtime.GOARCH, firstLine(string(v)), seed, len(cases), len(failed), len(unsupported))
+		m.WriteString("| Feature | Cases | Fail | Unsupported |\n|---|---:|---:|---:|\n")
+		for _, f := range names {
+			fmt.Fprintf(&m, "| %s | %d | %d | %d |\n", f, byFeature[f].n, byFeature[f].bad, byFeature[f].unsup)
+		}
+		reasonList := slices.Sorted(maps.Keys(reasons))
+		for _, r := range reasonList {
+			fmt.Fprintf(&m, "\nUnsupported: %d × `%s`\n", reasons[r], r)
+		}
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, err = f.WriteString(m.String())
+			f.Close()
+		}
+		if err != nil {
+			t.Errorf("GOFFI_ABI_REPORT: %v", err)
+		}
+	}
 }
 
 // abiChild runs the call checks for the cases in GOFFI_ABI_ONLY from case
@@ -527,6 +561,9 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 		for k := range in {
 			in[k] = byte(0x40 + i*17 + k*5)
 		}
+		if a.isBool() {
+			in[0] &= 1
+		}
 		ins[i] = in
 		avalue = append(avalue, unsafe.Pointer(&words[0]))
 		total += a.size
@@ -571,7 +608,7 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 		switch a.scalar.c {
 		case "int8_t":
 			w = uint32(int32(int8(ins[i][0])))
-		case "uint8_t":
+		case "uint8_t", "_Bool":
 			w = uint32(ins[i][0])
 		case "int16_t":
 			w = uint32(int32(int16(binary.LittleEndian.Uint16(ins[i]))))
@@ -584,10 +621,7 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 		off += 4
 	}
 	if c.ret != nil {
-		want := make([]byte, c.ret.size)
-		for k := range want {
-			want[k] = c.retSeed() + byte(k*7)
-		}
+		want := abiPattern(c.ret, c.retSeed())
 		got := rb[:c.ret.size]
 		for _, l := range leavesOf(c.ret) {
 			if !bytes.Equal(got[l.off:l.off+l.size], want[l.off:l.off+l.size]) {
@@ -627,6 +661,8 @@ func abiGoType(t *genType) reflect.Type {
 			return reflect.TypeFor[float32]()
 		case "double":
 			return reflect.TypeFor[float64]()
+		case "_Bool":
+			return reflect.TypeFor[bool]()
 		}
 		return reflect.TypeFor[uintptr]()
 	}
@@ -674,10 +710,7 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 			return nil
 		}
 		r := reflect.New(outT[0])
-		b := unsafe.Slice((*byte)(r.UnsafePointer()), outT[0].Size())
-		for k := range b {
-			b[k] = c.retSeed() + byte(k*7)
-		}
+		copy(unsafe.Slice((*byte)(r.UnsafePointer()), outT[0].Size()), abiPattern(c.ret, c.retSeed()))
 		return []reflect.Value{r.Elem()}
 	})
 	var ptr uintptr
@@ -708,10 +741,7 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 	}
 	var errs []string
 	for i, a := range c.args {
-		want := make([]byte, a.size)
-		for k := range want {
-			want[k] = c.argSeed(i) + byte(k*7)
-		}
+		want := abiPattern(a, c.argSeed(i))
 		for _, l := range leavesOf(a) {
 			if !bytes.Equal(got[i][l.off:l.off+l.size], want[l.off:l.off+l.size]) {
 				errs = append(errs, fmt.Sprintf("callback arg %d (%s): got %x, want %x", i, a.cName(), got[i], want))
@@ -720,15 +750,25 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 		}
 	}
 	if c.ret != nil {
-		want := make([]byte, c.ret.size)
-		for k := range want {
-			want[k] = c.retSeed() + byte(k*7)
-		}
+		want := abiPattern(c.ret, c.retSeed())
 		if !bytes.Equal(out[:c.ret.size], want) {
 			errs = append(errs, fmt.Sprintf("callback result (%s): C got %x, want %x", c.ret.cName(), out[:c.ret.size], want))
 		}
 	}
 	return strings.Join(errs, "; "), nil
+}
+
+// abiPattern is the value of t that fill(p, size, seed) writes in C: seed,
+// seed+7, seed+14, ... A _Bool holds seed&1 instead.
+func abiPattern(t *genType, seed byte) []byte {
+	b := make([]byte, t.size)
+	for k := range b {
+		b[k] = seed + byte(k*7)
+	}
+	if t.isBool() {
+		b[0] = seed & 1
+	}
+	return b
 }
 
 // features names what case c exercises, to count failures by feature.
@@ -768,6 +808,9 @@ func (c genCase) features() []string {
 		set["variadic"] = true
 	case callbackCall:
 		set["callback"] = true
+		if c.ret != nil && c.ret.scalar == nil {
+			set["callback struct result"] = true
+		}
 	}
 	for i, a := range c.args {
 		if a.scalar == nil {
@@ -786,6 +829,9 @@ func (c genCase) features() []string {
 		if a.narrow() && c.kind != callbackCall {
 			set["narrow int arg"] = true
 		}
+		if a.isBool() {
+			set["_Bool arg"] = true
+		}
 	}
 	if len(c.args)+1 > 6 {
 		set["more than 6 args"] = true
@@ -795,6 +841,9 @@ func (c genCase) features() []string {
 		set["void result"] = true
 	case c.ret.scalar != nil:
 		set["scalar result"] = true
+		if c.ret.isBool() {
+			set["_Bool result"] = true
+		}
 	default:
 		set["struct result"] = true
 		if c.ret.size > 16 {
@@ -807,6 +856,22 @@ func (c genCase) features() []string {
 		out = append(out, f)
 	}
 	return out
+}
+
+// abiReason is an unsupported case's error without its numbers, so that
+// cases refused for the same reason are counted together.
+func abiReason(s string) string {
+	s = strings.TrimPrefix(s, "unsupported: ")
+	s = strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return '#'
+		}
+		return r
+	}, s)
+	if len(s) > 90 {
+		s = s[:90] + "..."
+	}
+	return s
 }
 
 func allBytes(b []byte, v byte) bool {

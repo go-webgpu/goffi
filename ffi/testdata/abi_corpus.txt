@@ -5,18 +5,18 @@
 #
 # To add one: copy "seed N case K" and the prototype from the failure.
 
-# An array member written as one wide member (uint64_t f0[3] as a 24-byte
-# UInt64Type) was counted as one element (#130).
-1 219 struct s1027 f219(int64_t a0, void * a1, struct s1028 a2, uint8_t *out)
+# Arrays written as one wide member (int8_t f1[3] as a 3-byte SInt8Type)
+# were counted as one element (#130).
+1 197 struct s974 f197(void * a0, float a1, struct s975 a2, uint8_t *out)
 
 # A natural struct inside a packed one, read as packed: its members moved
 # and the struct went to memory (0d2e5b3).
-4 410 void f410(int16_t a0, void * a1, struct s2018 a2, int32_t a3, float a4, uint8_t *out)
+5 451 int32_t f451(uint8_t a0, struct s2267 a1, struct s2269 a2, uint8_t *out)
 
 # An eightbyte of padding only, in struct __attribute__((aligned(16))),
 # took a register of its own (51e7dbc).
-1 163 struct s799 f163(struct s800 a0, int64_t a1, uint32_t a2, double a3, uint8_t *out)
+1 77 struct s387 f77(struct s388 a0, uint8_t *out)
 
-# The same with { double } in a variadic call; on arm64 that struct is not
-# an HFA either (#PR_HFA).
-1 247 struct s1138 f247(uint8_t *out, uint8_t a0, struct s1139 a1, int16_t a2, ... uint32_t a3 struct s1140 a4 double a5)
+# The same with aligned(16) { float } among other structs; on arm64 that
+# struct is not an HFA either (#PR_HFA).
+1 45 struct s250 f45(struct s251 a0, struct s254 a1, struct s255 a2, float a3, struct s257 a4, uint8_t *out)
