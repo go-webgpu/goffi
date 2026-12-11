@@ -36,6 +36,13 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 		if runtime.GOOS != "windows" && t.Size <= 8 && classifyEightbyte(t, 0, t.Size) {
 			return types.ReturnInXMM64
 		}
+		if runtime.GOOS != "windows" && t.Size <= 16 && sysvOneEightbyte(t) {
+			// The second eightbyte is padding: returned as an 8-byte struct.
+			if classifyEightbyte(t, 0, 8) {
+				return types.ReturnInXMM64
+			}
+			return types.ReturnInt64
+		}
 		switch t.Size {
 		case 1:
 			return types.ReturnSInt8
@@ -89,6 +96,18 @@ func sysvHasUnalignedMember(t *types.TypeDescriptor) bool {
 	s := sysvStruct{limit: t.Size}
 	s.walk(t, 0)
 	return s.unaligned
+}
+
+// sysvOneEightbyte reports whether struct t, of 9 to 16 bytes, has a
+// second eightbyte of padding only, so that it is passed and returned as
+// one eightbyte (see sysvStruct.eightbytes).
+func sysvOneEightbyte(t *types.TypeDescriptor) bool {
+	if t.Size <= 8 || t.Size > 16 {
+		return false
+	}
+	s := sysvStruct{limit: t.Size}
+	s.walk(t, 0)
+	return s.eightbytes(t.Size) == 1
 }
 
 // sysvMemoryClass reports whether struct t has class MEMORY under System V
@@ -197,6 +216,20 @@ func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
 	}
 }
 
+// eightbytes returns how many eightbytes of a struct of size bytes (at most
+// 16), walked into s, take a register. A second eightbyte that only holds
+// padding, as in struct __attribute__((aligned(16))) { double d; }, has
+// class NO_CLASS (System V AMD64 ABI §3.2.3) and takes none: gcc and clang
+// pass that struct in XMM0 alone and return it there. A struct with a size
+// but no members is classified by size alone.
+func (s *sysvStruct) eightbytes(size uintptr) int {
+	n := int((size + 7) / 8)
+	if n == 2 && s.field[0] && !s.field[1] {
+		n = 1
+	}
+	return n
+}
+
 // array records the non-struct member m at off whose size is a multiple of
 // its kind's, and larger: it stands for an array of it (float v[4] as a
 // 16-byte FloatType), each element starting where the previous one ends, and
@@ -239,6 +272,9 @@ func classifyArgumentAMD64(t *types.TypeDescriptor, abi types.CallingConvention)
 			// Walk members to classify each eightbyte independently.
 			// System V AMD64 ABI §3.2.3 merge rule: INTEGER wins over SSE.
 			nEightbytes := int(math.Ceil(float64(t.Size) / 8))
+			if runtime.GOOS != "windows" && sysvOneEightbyte(t) {
+				nEightbytes = 1
+			}
 			for eb := 0; eb < nEightbytes; eb++ {
 				startOff := uintptr(eb * 8)
 				endOff := startOff + 8

@@ -99,15 +99,18 @@ func (i *Implementation) handleReturn(
 		//                  ReturnStXmm0Xmm1 → {SSE, SSE}         — XMM0 : XMM1  (e.g. NSPoint)
 		//   > 16 bytes : returned via hidden sret pointer (handled above before the switch)
 		size := cif.ReturnType.Size
-		if size <= 8 {
+		if size <= 8 || cif.Flags == types.ReturnInXMM64 || cif.Flags == types.ReturnInt64 {
 			// One eightbyte: XMM0 when it is SSE class (System V only, see
 			// classifyReturnAMD64), RAX otherwise. rvalue is the caller's
 			// struct, not a register-sized buffer: write exactly its size.
+			// A 9-16 byte struct whose second eightbyte is padding comes
+			// back the same way, and its padding is left alone.
 			word := retVal
 			if cif.Flags == types.ReturnInXMM64 {
 				word = *(*uint64)(unsafe.Pointer(&fret))
 			}
-			copy(unsafe.Slice((*byte)(rvalue), size), (*[8]byte)(unsafe.Pointer(&word))[:size])
+			n := min(size, 8)
+			copy(unsafe.Slice((*byte)(rvalue), n), (*[8]byte)(unsafe.Pointer(&word))[:n])
 			break
 		}
 		// 9-16B: reconstruct from the correct register pair.
