@@ -16,7 +16,8 @@ import (
 //   - Integers and pointers take one INTEGER eightbyte, floats and doubles
 //     one SSE eightbyte. A struct of at most 16 bytes is split into
 //     eightbytes, each INTEGER or SSE by its members (INTEGER wins); a larger
-//     struct is MEMORY.
+//     struct, or one with a member off its natural alignment (packed), is
+//     MEMORY.
 //   - If every eightbyte of an argument gets a register of its class
 //     (RDI, RSI, RDX, RCX, R8, R9 / XMM0-XMM7), the argument goes in
 //     registers. Otherwise the whole argument goes on the stack, and the

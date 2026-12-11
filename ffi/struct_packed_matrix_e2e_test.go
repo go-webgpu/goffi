@@ -96,7 +96,6 @@ func packedCases() []packedCase {
 		{"d6", rs(9, 1, c8, rs(8, 1, i32, i32)), true},
 		{"d7", rs(8, 1, c8, c8, c8, c8, i32), false},
 		{"d8", rs(16, 1, f32, rs(12, 1, f32, f64)), false},
-		// the same packed layouts with a members-less (opaque) descriptor
 	}
 }
 

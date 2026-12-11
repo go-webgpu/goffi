@@ -55,7 +55,9 @@ func (i *Implementation) handleReturn(
 	}
 
 	// Structs > 16 bytes are returned via hidden first argument (sret pointer);
-	// the callee writes directly into the buffer, so nothing to do here.
+	// the callee writes directly into the buffer, so nothing to do here. A
+	// smaller packed struct returned that way has ReturnViaPointer in Flags,
+	// which the check below handles.
 	if cif.ReturnType.Kind == types.StructType && cif.ReturnType.Size > 16 {
 		return nil
 	}
