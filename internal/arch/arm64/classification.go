@@ -185,7 +185,17 @@ func isHomogeneousFloatAggregate(t *types.TypeDescriptor) (bool, int, types.Type
 			} else if desc.Kind != elementKind {
 				return false
 			}
-			totalCount++
+			// A member larger than its kind stands for an array of it
+			// (float v[4] as a 16-byte FloatType): each element counts.
+			k := uintptr(8)
+			if desc.Kind == types.FloatType {
+				k = 4
+			}
+			if desc.Size > k && desc.Size%k == 0 {
+				totalCount += int(desc.Size / k)
+			} else {
+				totalCount++
+			}
 			return totalCount <= 4
 		case types.StructType:
 			if len(desc.Members) == 0 {
