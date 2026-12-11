@@ -35,6 +35,19 @@ import (
 //     consume slots on the stack that are not multiples of 8 bytes"), except
 //     variadic arguments, which take whole 8-byte slots. On Apple platforms
 //     every variadic argument goes on the stack.
+//   - A composite's alignment for passing is its "natural alignment", the
+//     largest alignment of its members: __attribute__((aligned(16))) on the
+//     struct itself does not count (AAPCS64, "Composite Types"; clang's
+//     getTypeUnadjustedAlign). A composite of at most 16 bytes whose natural
+//     alignment is 16 starts at an even X register and a 16-byte aligned
+//     stack slot; any other takes 8-byte stack slots. Windows uses the
+//     struct's own alignment instead, aligned(16) included. Apple uses the
+//     struct's own alignment for the stack slot, at least 8, and never
+//     skips an odd X register. An HFA on the stack is aligned to 8 or 16
+//     the same way, on Apple platforms to its element.
+//   - Windows variadic functions use no V registers: floats, doubles and
+//     HFAs go in X registers or on the stack like integers and other
+//     composites, for the fixed arguments too.
 
 // maxStackBytes is the stack area the call trampoline copies for a C call:
 // maxStackArgs 8-byte words.
@@ -127,11 +140,12 @@ func layoutArgs(cif *types.CallInterface, goos string) ([]argLoc, uintptr, error
 type argPlacer struct {
 	cif        *types.CallInterface
 	stack      StackAllocator
-	ngrn, nsrn int // next X / V register
+	ngrn, nsrn int  // next X / V register
+	windows    bool // aligned(16) counts; variadic functions use no V registers
 }
 
 func newArgPlacer(cif *types.CallInterface, goos string) argPlacer {
-	return argPlacer{cif: cif, stack: NewStackAllocator(goos)}
+	return argPlacer{cif: cif, stack: NewStackAllocator(goos), windows: goos == "windows"}
 }
 
 func (p *argPlacer) toStack(align, size uintptr) argLoc {
@@ -155,9 +169,19 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 	}
 
 	size, align := ensureStructLayout(t)
+	// Windows variadic functions pass floating-point values like integers.
+	noFPR := p.windows && p.cif.FixedArgCount > 0
 
 	switch t.Kind {
 	case types.FloatType, types.DoubleType:
+		if noFPR {
+			if p.ngrn < nRegs {
+				loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: 1, size: size}
+				p.ngrn++
+				return loc, nil
+			}
+			return p.toStack(align, size), nil
+		}
 		if p.nsrn < nRegs {
 			loc := argLoc{kind: locFPR, reg: p.nsrn, nregs: 1, elem: size, size: size}
 			p.nsrn++
@@ -177,7 +201,7 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 		return loc, nil
 
 	case types.StructType:
-		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 {
+		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 && !noFPR {
 			elem := uintptr(8)
 			if elemKind == types.FloatType {
 				elem = 4
@@ -188,7 +212,10 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 				return loc, nil
 			}
 			p.nsrn = nRegs
-			return p.toStack(align, size), nil
+			if p.stack.apple {
+				return p.toStack(elem, size), nil
+			}
+			return p.toStack(slotAlign(naturalAlign(t)), size), nil
 		}
 
 		if size > 16 {
@@ -203,6 +230,15 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 			return loc, nil
 		}
 
+		// The alignment that decides an even X register and the stack
+		// slot: the natural one, the struct's own on Windows and Apple.
+		passAlign := naturalAlign(t)
+		if p.windows || p.stack.apple {
+			passAlign = align
+		}
+		if passAlign >= 16 && !p.stack.apple {
+			p.ngrn += p.ngrn & 1
+		}
 		n := int((size + 7) / 8)
 		if p.ngrn+n <= nRegs {
 			loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: n, size: size}
@@ -210,9 +246,44 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 			return loc, nil
 		}
 		p.ngrn = nRegs
-		return p.toStack(align, size), nil
+		// The composite fills whole 8-byte words of its slot, on Apple
+		// platforms too: the next argument starts after them.
+		loc := argLoc{kind: locStack, offset: p.stack.Alloc(slotAlign(passAlign), alignOffset(size, 8)), size: size}
+		return loc, nil
 
 	default:
 		return argLoc{}, fmt.Errorf("goffi: argument %d: unsupported type kind %d", i, t.Kind)
 	}
+}
+
+// naturalAlign is the alignment AAPCS64 passes a composite by: the largest
+// alignment of its members, each capped by the struct's own (a packed
+// struct's members count as packed), but not raised by an alignment the
+// struct itself declares. Arrays described as one wide member count with
+// their element's alignment. t has been laid out by ensureStructLayout.
+func naturalAlign(t *types.TypeDescriptor) uintptr {
+	if t.Kind != types.StructType || len(t.Members) == 0 {
+		return max(t.Alignment, 1)
+	}
+	a := uintptr(1)
+	for _, m := range t.Members {
+		if m == nil {
+			continue
+		}
+		ma := m.Alignment
+		if ma == 0 {
+			ma = scalarAlign(m.Kind)
+		}
+		a = max(a, min(ma, t.Alignment))
+	}
+	return a
+}
+
+// slotAlign is the stack alignment of a composite whose alignment for
+// passing is a: 16 for 16 or more, otherwise 8.
+func slotAlign(a uintptr) uintptr {
+	if a >= 16 {
+		return 16
+	}
+	return 8
 }

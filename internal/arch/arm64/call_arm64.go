@@ -140,9 +140,12 @@ func (i *Implementation) Execute(
 }
 
 // loadInteger reads an integer or pointer argument and sign- or zero-extends
-// it to 64 bits.
+// it to 64 bits. A float or double (in an X register in a Windows variadic
+// call) keeps its bits, a float in the low 32.
 func loadInteger(t *types.TypeDescriptor, p unsafe.Pointer) uint64 {
 	switch t.Kind {
+	case types.FloatType:
+		return uint64(*(*uint32)(p))
 	case types.SInt8Type:
 		return uint64(int64(*(*int8)(p)))
 	case types.UInt8Type:
