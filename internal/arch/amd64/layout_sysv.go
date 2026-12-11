@@ -164,7 +164,9 @@ type SysVArg struct {
 // CallInterface.
 func (a *SysVAllocator) Place(t *types.TypeDescriptor) SysVArg {
 	p := a.place(t)
-	return SysVArg{N: p.n, SSE: p.sse, Reg: p.reg, OnStack: p.onStack, Word: p.word}
+	// Converted field by field: sysvPlacement keeps them narrow where it is
+	// stored per argument.
+	return SysVArg{N: int(p.n), SSE: p.sse, Reg: [2]int{int(p.reg[0]), int(p.reg[1])}, OnStack: p.onStack, Word: int(p.word)}
 }
 
 // SysVClasses classifies t as an argument or result: n eightbytes of the
