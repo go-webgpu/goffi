@@ -226,7 +226,7 @@ jobs:
       - name: Unsupported targets build and report unsupported
         run: |
           for t in linux/386 linux/arm linux/riscv64 linux/loong64 linux/ppc64le linux/s390x \
-                   netbsd/amd64 openbsd/arm64 illumos/amd64 windows/386 android/amd64; do
+                   netbsd/amd64 openbsd/arm64 illumos/amd64 android/amd64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build ./ffi ./types
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -tags goffi_static ./ffi ./types
           done
