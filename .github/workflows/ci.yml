@@ -431,6 +431,12 @@ jobs:
           go test -c -o "$RUNNER_TEMP/fakecgo.test" ./internal/fakecgo
           sudo "$RUNNER_TEMP/fakecgo.test" -test.count=1 -test.v -test.run 'TestAllThreadsSyscall|TestSetuidEtc|TestThreadEntryReturn'
 
+      # -tags nofakecgo without purego (or another cgo runtime) in the binary:
+      # LoadLibrary and GetSymbol must report it, not die in runtime.cgocall.
+      - name: nofakecgo without a cgo runtime reports an error (Linux, cgo=0)
+        if: runner.os == 'Linux' && matrix.cgo == '0'
+        run: go run -tags nofakecgo ./internal/nofakecgocheck
+
       - name: Display coverage summary
         shell: bash
         run: |
