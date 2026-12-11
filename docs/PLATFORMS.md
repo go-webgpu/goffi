@@ -58,6 +58,10 @@ NetBSD needs no flag: its shim keeps the `//go:linkname` definitions only, the
 same as Go's own `runtime/cgo` and purego, and the NetBSD VM job proves the
 process starts and the whole suite passes there.
 
+## ABI compliance
+
+What each platform's calls are checked against, which C features goffi supports, and its limits: [ABI_COMPLIANCE.md](ABI_COMPLIANCE.md).
+
 ## Comparison with purego
 
 purego is the reference for breadth, so the table below is the honest diff.
