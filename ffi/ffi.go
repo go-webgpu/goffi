@@ -142,6 +142,18 @@ func PrepareCallInterface(
 	returnType *types.TypeDescriptor,
 	argTypes []*types.TypeDescriptor,
 ) error {
+	return prepareCallInterface(cif, convention, 0, returnType, argTypes)
+}
+
+// prepareCallInterface is PrepareCallInterface with the number of fixed
+// arguments of a variadic function (0 for a non-variadic one).
+func prepareCallInterface(
+	cif *types.CallInterface,
+	convention types.CallingConvention,
+	fixedArgCount int,
+	returnType *types.TypeDescriptor,
+	argTypes []*types.TypeDescriptor,
+) error {
 	if cif == nil {
 		return &InvalidCallInterfaceError{
 			Field:  "cif",
@@ -156,9 +168,7 @@ func PrepareCallInterface(
 			Index:  -1,
 		}
 	}
-
-	argCount := len(argTypes)
-	return prepareCallInterfaceCore(cif, convention, argCount, returnType, argTypes)
+	return prepareCallInterfaceCore(cif, convention, len(argTypes), fixedArgCount, returnType, argTypes)
 }
 
 // PrepareVariadicCallInterface prepares a call interface for a C variadic function.
@@ -202,11 +212,7 @@ func PrepareVariadicCallInterface(
 	if nfixedargs > len(argTypes) {
 		return errors.New("goffi: nfixedargs exceeds total argument count")
 	}
-	if err := PrepareCallInterface(cif, convention, returnType, argTypes); err != nil {
-		return err
-	}
-	cif.FixedArgCount = nfixedargs
-	return nil
+	return prepareCallInterface(cif, convention, nfixedargs, returnType, argTypes)
 }
 
 // CallFunctionContext executes a C function call with context support.
