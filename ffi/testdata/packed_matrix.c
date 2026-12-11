@@ -1,4 +1,5 @@
-// Scratch packed-struct ABI probes. Built with gcc and clang.
+// Packed-struct layouts for TestPackedStructs_MatchGCCAndClang, which builds
+// this file with gcc and with clang.
 #include <stdint.h>
 #include <string.h>
 #include <stddef.h>
@@ -72,7 +73,5 @@ struct P d8 { float f; struct P { float g; double d; } x; }; /* double at 8, 16 
  int64_t take7_##T(int64_t a1,int64_t a2,int64_t a3,int64_t a4,int64_t a5,int64_t a6, struct T s, int64_t b, uint8_t *out) { memcpy(out, &s, sizeof s); return a1+a2+a3+a4+a5+a6+b*1000; } \
  double takef_##T(double x, struct T s, double y, uint8_t *out) { memcpy(out, &s, sizeof s); return x*1000+y; } \
  struct T ret_##T(int64_t seed) { struct T s; uint8_t *p=(uint8_t*)&s; for (size_t i=0;i<sizeof s;i++) p[i]=(uint8_t)(seed+i*3); return s; } \
- int64_t cb_##T(int64_t (*f)(int64_t, struct T, int64_t), int64_t seed) { struct T s; uint8_t *p=(uint8_t*)&s; for (size_t i=0;i<sizeof s;i++) p[i]=(uint8_t)(seed+i*3); return f(7, s, 8); } \
- int64_t sizeof_##T(void) { return sizeof(struct T); } \
- int64_t alignof_##T(void) { return _Alignof(struct T); }
+ int64_t sizeof_##T(void) { return sizeof(struct T); }
 LIST(DEF)
