@@ -671,6 +671,14 @@ jobs:
           cache-dependency-path: go.sum
       - name: Verify interpreter, SONAMEs and the Alpine runtime
         run: scripts/check-musl.sh
+      # The generated ABI conformance test (docs/ABI_COMPLIANCE.md), built
+      # natively on Alpine against musl, with Alpine's gcc as the reference.
+      - name: ABI conformance on Alpine
+        run: |
+          docker run --rm -v "$PWD":/src -w /src \
+            -e CGO_ENABLED=0 -e GOFFI_REQUIRE_TESTLIB=1 -e GOFLAGS=-buildvcs=false \
+            "golang:${{ matrix.go == 'stable' && 'alpine' || format('{0}-alpine', matrix.go) }}" \
+            sh -c 'apk add -q gcc musl-dev && go test -count=1 -run TestABIConformance -v ./ffi'
 
   benchmarks:
     name: Benchmarks
