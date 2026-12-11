@@ -429,6 +429,16 @@ jobs:
         shell: bash
         run: go test -count=1 -v ./internal/...
 
+      # goffi against libffi (internal/libffitest, docs/ABI_COMPLIANCE.md):
+      # libffi decodes each argument by its own reading of the ABI. It needs
+      # the internal linker until #72 is fixed.
+      - name: Check calls against libffi (Linux, cgo=1)
+        if: runner.os == 'Linux' && matrix.cgo == '1'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libffi-dev
+          GOFFI_LIBFFI_CASES=20000 go test -count=1 -v -tags goffi_libffi \
+            -ldflags=-linkmode=internal -run TestLibffiRandom ./internal/libffitest
+
       # The race detector needs cgo. -race also turns on checkptr, which
       # stops the test when an unsafe.Pointer conversion reaches past a Go
       # allocation: the kind of bug code that copies arguments and results
