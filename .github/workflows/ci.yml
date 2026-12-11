@@ -78,6 +78,8 @@ jobs:
           - { goos: windows, goarch: arm64, cgo: '0' }
           - { goos: freebsd, goarch: amd64, cgo: '0' }
           - { goos: freebsd, goarch: arm64, cgo: '0' }
+          - { goos: netbsd, goarch: amd64, cgo: '0' }
+          - { goos: netbsd, goarch: arm64, cgo: '0' }
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -132,9 +134,22 @@ jobs:
       - name: Check license headers
         run: sh scripts/check-spdx.sh
 
-  # Cross-compilation - Verify all 8 supported desktop platforms compile
-  cross-compile:
-    name: Cross-Compile
+  # Platform matrix - every target purego supports under CGO_ENABLED=0.
+  #
+  # scripts/check-platforms.sh owns the table and asserts the capability tier
+  # each target claims in docs/PLATFORMS.md:
+  #   - "full"/"nocb"/"load" targets must compile AND link a consumer binary;
+  #   - targets whose callbacks come from goffi's own assembly must resolve
+  #     ffi.callbackTrampoline to a TEXT symbol (a .s file with a narrower
+  #     build constraint than its .go file still compiles and links);
+  #   - "pending" targets must still fail, so the published table cannot go
+  #     stale without CI noticing.
+  #
+  # The script proves build, link and the callback symbol. Runtime evidence
+  # per target is separate (the test matrix, the BSD VMs) and is what the
+  # Verification column of docs/PLATFORMS.md states.
+  platform-matrix:
+    name: Platform Matrix
     runs-on: ubuntu-latest
     needs: [lint, formatting]
     env:
@@ -149,69 +164,8 @@ jobs:
           go-version: '1.25'
           cache: true
 
-      - name: Cross-compile all platforms
-        run: |
-          targets=(
-            "linux/amd64"
-            "linux/arm64"
-            "darwin/amd64"
-            "darwin/arm64"
-            "windows/amd64"
-            "windows/arm64"
-          )
-          FAILED=0
-          for target in "${targets[@]}"; do
-            os="${target%%/*}"
-            arch="${target##*/}"
-            echo "Building ${os}/${arch}..."
-            if GOOS=$os GOARCH=$arch go build ./... 2>&1; then
-              echo "  ✅ ${os}/${arch}"
-            else
-              echo "  ❌ ${os}/${arch} FAILED"
-              FAILED=1
-            fi
-          done
-
-          # FreeBSD requires -gcflags="-std" for fakecgo's //go:cgo_export_dynamic
-          for fbsd_arch in amd64 arm64; do
-            echo "Building freebsd/${fbsd_arch} (with -gcflags for fakecgo)..."
-            if GOOS=freebsd GOARCH=${fbsd_arch} go build \
-              -gcflags="github.com/go-webgpu/goffi/internal/fakecgo=-std" \
-              ./... 2>&1; then
-              echo "  ✅ freebsd/${fbsd_arch}"
-            else
-              echo "  ❌ freebsd/${fbsd_arch} FAILED"
-              FAILED=1
-            fi
-          done
-
-          if [ $FAILED -eq 1 ]; then
-            echo "❌ Cross-compilation check FAILED"
-            exit 1
-          fi
-          echo "✅ All 8 platforms compile successfully"
-
-          # Verify examples compile
-          echo ""
-          echo "Building examples..."
-          for example_dir in examples/*/; do
-            if [ -f "${example_dir}go.mod" ]; then
-              example_name=$(basename "$example_dir")
-              echo "Building example: ${example_name}..."
-              if (cd "$example_dir" && go build . 2>&1); then
-                echo "  ✅ ${example_name}"
-              else
-                echo "  ❌ ${example_name} FAILED"
-                FAILED=1
-              fi
-            fi
-          done
-
-          if [ $FAILED -eq 1 ]; then
-            echo "❌ Examples build check FAILED"
-            exit 1
-          fi
-          echo "✅ All examples compile successfully"
+      - name: Check platform matrix
+        run: scripts/check-platforms.sh
 
       # Regression checks for targets without a hosted runner:
       # - every test package must compile and link for FreeBSD (-exec=/bin/true
@@ -243,12 +197,89 @@ jobs:
             echo "✅ netbsd/$arch fakecgo layouts"
           done
 
-      # Targets whose NewCallback uses goffi's own assembly trampolines must
-      # link ffi.callbackTrampoline as code. A .s file with a narrower build
-      # constraint than its .go file still compiles and links, so only the
-      # symbol type of a linked binary shows the breakage.
-      - name: Check callback trampolines link as code
-        run: scripts/check-callback-trampolines.sh
+  # goffi and purego in one CGO_ENABLED=0 program. Both ship a fakecgo, and
+  # two copies cannot link together; -tags nofakecgo drops goffi's so that
+  # purego's runtime/cgo stand-in serves both libraries.
+  purego-coexistence:
+    name: purego coexistence (-tags nofakecgo)
+    runs-on: ubuntu-latest
+    needs: [lint, formatting]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          path: goffi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: goffi/go.sum
+
+      - name: Build and run a program importing goffi and purego together
+        run: |
+          set -euo pipefail
+          mkdir coexist && cd coexist
+          cat > main.go <<'EOF'
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+          	"unsafe"
+
+          	"github.com/ebitengine/purego"
+          	"github.com/go-webgpu/goffi/ffi"
+          	"github.com/go-webgpu/goffi/types"
+          )
+
+          func main() {
+          	// purego side
+          	libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+          	if err != nil {
+          		fmt.Println("purego Dlopen:", err)
+          		os.Exit(1)
+          	}
+          	var getpid func() int32
+          	purego.RegisterLibFunc(&getpid, libc, "getpid")
+
+          	// goffi side
+          	h, err := ffi.LoadLibrary("libc.so.6")
+          	if err != nil {
+          		fmt.Println("goffi LoadLibrary:", err)
+          		os.Exit(1)
+          	}
+          	sym, err := ffi.GetSymbol(h, "getpid")
+          	if err != nil {
+          		fmt.Println("goffi GetSymbol:", err)
+          		os.Exit(1)
+          	}
+          	cif := &types.CallInterface{}
+          	if err = ffi.PrepareCallInterface(cif, types.DefaultCall, types.SInt32TypeDescriptor, nil); err != nil {
+          		fmt.Println("goffi PrepareCallInterface:", err)
+          		os.Exit(1)
+          	}
+          	var pid int32
+          	if _, err = ffi.CallFunction(cif, sym, unsafe.Pointer(&pid), nil); err != nil {
+          		fmt.Println("goffi CallFunction:", err)
+          		os.Exit(1)
+          	}
+
+          	want := int32(os.Getpid())
+          	fmt.Println("purego getpid =", getpid(), "goffi getpid =", pid, "os.Getpid =", want)
+          	if getpid() != want || pid != want {
+          		os.Exit(1)
+          	}
+          	fmt.Println("COEXIST-OK")
+          }
+          EOF
+          go mod init coexist
+          go mod edit -replace github.com/go-webgpu/goffi=../goffi
+          GOFLAGS=-mod=mod go get github.com/go-webgpu/goffi/ffi
+          GOFLAGS=-mod=mod go get github.com/ebitengine/purego@v0.11.3
+          CGO_ENABLED=0 go build -tags nofakecgo -o coexist .
+          ./coexist | tee out.txt
+          grep -q COEXIST-OK out.txt
 
   # Android arm64/API 29+ source, ABI, cgo-mode, and ELF regression checks.
   # Keep both supported Go patch lines: runtime/cgo startup and TLS details
@@ -520,6 +551,57 @@ jobs:
             tar -C /usr/local -xzf /tmp/go.tar.gz
           run: sh scripts/test-freebsd-vm.sh
 
+  # NetBSD has no hosted runner; runtime evidence comes from a VM, the same
+  # way it does for FreeBSD. The matrix starts with NetBSD 10.2 on the go.mod
+  # minimum and stable; add more releases once the support settles.
+  test-netbsd:
+    name: Test - NetBSD ${{ matrix.release }} - Go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    needs: [lint, formatting]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['10.2']
+        go: ['1.25', 'stable']
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Same meaning as setup-go's go-version in the other jobs: the newest
+      # 1.25.x patch release, or the newest stable release.
+      - name: Resolve Go version
+        id: go
+        shell: bash
+        run: |
+          if [ '${{ matrix.go }}' = stable ]; then
+            v=$(curl -fsSL 'https://go.dev/dl/?mode=json' | jq -r '[.[] | select(.stable)][0].version')
+          else
+            v=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg p 'go${{ matrix.go }}.' \
+              '[.[] | select(.stable and (.version | startswith($p)))]
+               | sort_by(.version | ltrimstr($p) | tonumber) | last | .version')
+          fi
+          if [ -z "$v" ] || [ "$v" = null ]; then
+            echo "no Go release found for ${{ matrix.go }}"
+            exit 1
+          fi
+          echo "Go: $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Test in NetBSD ${{ matrix.release }}
+        uses: vmactions/netbsd-vm@v1.5.3
+        env:
+          GO_VERSION: ${{ steps.go.outputs.version }}
+        with:
+          release: ${{ matrix.release }}
+          envs: GO_VERSION
+          prepare: |
+            mkdir -p /usr/local
+            ftp -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.netbsd-amd64.tar.gz"
+            rm -rf /usr/local/go
+            tar -C /usr/local -xzf /tmp/go.tar.gz
+          run: sh scripts/test-netbsd-vm.sh
+
   # Go tip, informational (not part of CI Success: tip can break for reasons
   # outside goffi). It shows compiler and runtime changes before a release
   # ships them, e.g. the amd64 LEAVE epilogue that made fakecgo's threadentry
@@ -765,7 +847,7 @@ jobs:
     name: CI Success
     # android-cross is deliberately absent: Android is a preview platform
     # (see the note above the android-cross job).
-    needs: [lint, lint-targets, formatting, cross-compile, test, test-go-stable, test-freebsd, musl-alpine, benchmarks, quality-gate, elf-linking]
+    needs: [lint, lint-targets, formatting, platform-matrix, purego-coexistence, test, test-go-stable, test-freebsd, test-netbsd, musl-alpine, benchmarks, quality-gate, elf-linking]
     runs-on: ubuntu-latest
     if: success()
     steps:
@@ -774,11 +856,17 @@ jobs:
           echo "✅ All CI checks passed!"
           echo "✅ Lint: PASSED (linux/amd64 + every other target via lint-targets)"
           echo "✅ Formatting: PASSED"
-          echo "✅ Cross-Compile: PASSED (8 desktop targets)"
+          echo "✅ Platform Matrix: PASSED (build, link and trampoline symbol per target)"
+          echo "   - full FFI: linux, darwin, windows, freebsd, netbsd (amd64 + arm64);"
+          echo "               runtime evidence per target: docs/PLATFORMS.md"
+          echo "   - reduced:  android/arm64 (no callbacks), windows/386 (loader only)"
+          echo "   - pending:  linux 386/arm/loong64/ppc64le/riscv64/s390x"
+          echo "✅ purego coexistence: PASSED (-tags nofakecgo)"
           echo "✅ Tests: PASSED (CGO_ENABLED=0 and CGO_ENABLED=1)"
           echo "   - Linux AMD64 + ARM64, Windows AMD64 + ARM64, macOS ARM64 + AMD64"
           echo "   - Go 1.25 (go.mod minimum) and Go stable"
           echo "✅ FreeBSD: PASSED (tests in FreeBSD 14 and 15 VMs, amd64)"
+          echo "✅ NetBSD: PASSED (tests in a NetBSD 10.2 VM, amd64)"
           echo "✅ Musl/Alpine: PASSED (interpreter + SONAMEs pinned; probe ran in Alpine on amd64 and arm64)"
           echo "✅ ELF Linking: PASSED (default dynamic + goffi_static)"
           echo "✅ Benchmarks: PASSED"
@@ -786,4 +874,5 @@ jobs:
           echo ""
           echo "Note: Go tip runs as an informational job and does not gate this result"
           echo "Note: Android arm64 (preview) is checked by its own jobs and does not gate this result"
+          echo "Note: NetBSD arm64 and FreeBSD arm64 are cross-compile verified; runtime evidence per docs/PLATFORMS.md"
           echo "🚀 Ready for merge!"

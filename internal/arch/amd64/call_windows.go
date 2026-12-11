@@ -12,12 +12,15 @@ import (
 	"github.com/go-webgpu/goffi/types"
 )
 
-// maxWindowsSlots is the number of argument slots (RCX, RDX, R8, R9 and 9
-// stack slots) the Windows call path accepts.
-const maxWindowsSlots = 4 + 9
+// maxWindowsSlots is the number of argument slots (RCX, RDX, R8, R9 and the
+// stack slots) the Windows call path accepts: syscall.SyscallN's limit on Go
+// 1.25 and 1.26 (runtime maxArgs). Win32 has functions with 14 parameters
+// (CreateFontW) and more; the fixed array stays on the goroutine stack.
+const maxWindowsSlots = 42
 
 // Execute implements arch.FunctionCaller for Windows AMD64.
-// errnoFn is always 0 on Windows (ErrnoFnAddr returns 0); cerrno is always 0.
+// errnoFn is always 0 on Windows (ErrnoFnAddr returns 0); cerrno is the
+// GetLastError value syscall.SyscallN captured after the call.
 func (i *Implementation) Execute(
 	cif *types.CallInterface,
 	fn unsafe.Pointer,
@@ -39,7 +42,7 @@ func (i *Implementation) Execute(
 	if sret {
 		first = 1
 	}
-	// PrepareCallInterface allows 4 register slots and 9 stack slots
+	// PrepareCallInterface allows 4 register slots and 38 stack slots
 	// (ffi/cif.go maxStackSlots); a CallInterface filled in by hand skips that
 	// check, so it is repeated here.
 	if n := first + len(cif.ArgTypes); n > maxWindowsSlots {
@@ -97,6 +100,12 @@ func (i *Implementation) Execute(
 			case 8:
 				args[slot] = *(*uintptr)(avalue[idx])
 			default:
+				// A CallInterface filled in by hand skips the size check in
+				// ffi.PrepareCallInterface, and make panics on a huge size.
+				if argType.Size > 1<<30 {
+					return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the 1 GiB the Windows call path supports",
+						argType.Size)
+				}
 				cp := make([]byte, argType.Size)
 				copy(cp, unsafe.Slice((*byte)(avalue[idx]), argType.Size))
 				copies = append(copies, cp)
@@ -111,7 +120,9 @@ func (i *Implementation) Execute(
 	// Call via syscall.SyscallN — handles all args including stack args (5+).
 	// On windows/amd64, its second result contains the raw XMM0 bits so callers
 	// can recover scalar floating-point return values.
-	ret, floatRet, _ := syscall.SyscallN(uintptr(fn), args...)
+	// Its third result is GetLastError() read on the calling thread right after
+	// the call; reading it later from Go could see another call's value.
+	ret, floatRet, lastErr := syscall.SyscallN(uintptr(fn), args...)
 
 	runtime.KeepAlive(avalue)
 	runtime.KeepAlive(rvalue)
@@ -122,7 +133,7 @@ func (i *Implementation) Execute(
 		returnBits = floatRet
 	}
 
-	// cerrno is always 0 on Windows: errno capture via __errno_location is not applicable.
-	// Windows Win32 errors use GetLastError(); CRT errno is rarely used for Win32 APIs.
-	return 0, i.handleReturn(cif, rvalue, uint64(returnBits), 0, 0, 0)
+	// On Windows the errno CallFunction returns is the thread's last-error
+	// value (GetLastError), the error code Win32 functions set.
+	return uintptr(lastErr), i.handleReturn(cif, rvalue, uint64(returnBits), 0, 0, 0)
 }

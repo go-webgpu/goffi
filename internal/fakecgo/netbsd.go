@@ -8,9 +8,13 @@ package fakecgo
 
 import _ "unsafe" // for go:linkname
 
-// Supply environ and __progname, because we don't
+// Supply environ, __progname and __ps_strings, because we don't
 // link against the standard NetBSD crt0.o and the
-// libc dynamic library needs them.
+// libc dynamic library needs them. Same shape as Go's own
+// runtime/cgo/netbsd.go and purego's internal/fakecgo/netbsd.go, which runs a
+// full test suite on NetBSD in a VM without promoting these to the dynamic
+// symbol table — so unlike freebsd.go this file needs no
+// //go:cgo_export_dynamic and no fakecgo=-std build flag.
 
 //go:linkname _environ environ
 //go:linkname _progname __progname
