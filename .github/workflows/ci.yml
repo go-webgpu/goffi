@@ -556,6 +556,40 @@ jobs:
           CGO_ENABLED=0 go test -count=1 ./...
           CGO_ENABLED=1 go test -count=1 ./...
 
+  # A default CGO_ENABLED=0 goffi build runs on musl once PT_INTERP names the
+  # musl loader: musl resolves the glibc SONAMEs (libc.so.6, libdl.so.2,
+  # libpthread.so.0) to itself through its reserved-name rule. This job pins
+  # the interpreter and the SONAME set, then executes cmd/musl-probe inside a
+  # real Alpine userland on both architectures, with a negative control.
+  musl-alpine:
+    name: Musl/Alpine - ${{ matrix.arch }} (Go ${{ matrix.go }})
+    runs-on: ${{ matrix.runner }}
+    needs: [lint, formatting]
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest,      go: '1.25' }
+          - { arch: amd64, runner: ubuntu-latest,      go: stable }
+          - { arch: arm64, runner: ubuntu-24.04-arm,   go: '1.25' }
+          - { arch: arm64, runner: ubuntu-24.04-arm,   go: stable }
+    env:
+      CGO_ENABLED: '0'
+      # Fail unless the probe ran through the kernel's PT_INTERP resolver
+      # (docker or chroot), never through the ld-musl fallback alone.
+      GOFFI_MUSL_REQUIRE_INTERP: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Verify interpreter, SONAMEs and the Alpine runtime
+        run: scripts/check-musl.sh
+
   benchmarks:
     name: Benchmarks
     runs-on: ubuntu-latest
@@ -731,7 +765,7 @@ jobs:
     name: CI Success
     # android-cross is deliberately absent: Android is a preview platform
     # (see the note above the android-cross job).
-    needs: [lint, lint-targets, formatting, cross-compile, test, test-go-stable, test-freebsd, benchmarks, quality-gate, elf-linking]
+    needs: [lint, lint-targets, formatting, cross-compile, test, test-go-stable, test-freebsd, musl-alpine, benchmarks, quality-gate, elf-linking]
     runs-on: ubuntu-latest
     if: success()
     steps:
@@ -745,6 +779,7 @@ jobs:
           echo "   - Linux AMD64 + ARM64, Windows AMD64 + ARM64, macOS ARM64 + AMD64"
           echo "   - Go 1.25 (go.mod minimum) and Go stable"
           echo "✅ FreeBSD: PASSED (tests in FreeBSD 14 and 15 VMs, amd64)"
+          echo "✅ Musl/Alpine: PASSED (interpreter + SONAMEs pinned; probe ran in Alpine on amd64 and arm64)"
           echo "✅ ELF Linking: PASSED (default dynamic + goffi_static)"
           echo "✅ Benchmarks: PASSED"
           echo "✅ Quality Gate: PASSED"
