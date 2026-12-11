@@ -8,6 +8,7 @@ package ffi
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-webgpu/goffi/types"
@@ -39,6 +40,31 @@ func TestPrepare_NilMemberInComputedStruct(t *testing.T) {
 		var tv *TypeValidationError
 		if !errors.As(err, &tv) {
 			t.Errorf("%s: err = %v, want *TypeValidationError", name, err)
+		}
+	}
+}
+
+// A nil member of a struct filled in by hand (Size already set) is also a
+// *TypeValidationError: PrepareCallInterface walks such a struct's members to
+// lay out the Size 0 structs inside it, and must skip the nil one rather than
+// dereference it, so that the layout check can report it.
+func TestPrepare_NilMemberInHandFilledStruct(t *testing.T) {
+	mk := func() *types.TypeDescriptor {
+		return &types.TypeDescriptor{Kind: types.StructType, Size: 8, Alignment: 4,
+			Members: []*types.TypeDescriptor{types.UInt32TypeDescriptor, nil}}
+	}
+	nested := &types.TypeDescriptor{Kind: types.StructType, Size: 8, Alignment: 4,
+		Members: []*types.TypeDescriptor{mk()}}
+	for name, err := range map[string]error{
+		"argument": prepareNoPanic(types.VoidTypeDescriptor, mk()),
+		"result":   prepareNoPanic(mk()),
+		"nested":   prepareNoPanic(types.VoidTypeDescriptor, nested),
+	} {
+		var tv *TypeValidationError
+		if !errors.As(err, &tv) {
+			t.Errorf("%s: err = %v, want *TypeValidationError", name, err)
+		} else if !strings.Contains(err.Error(), "nil") {
+			t.Errorf("%s: err = %v, want it to name the nil member", name, err)
 		}
 	}
 }
