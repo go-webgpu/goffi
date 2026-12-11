@@ -420,6 +420,12 @@ jobs:
           GOFFI_LIBFFI_CASES=20000 go test -count=1 -v -tags goffi_libffi \
             -ldflags=-linkmode=internal -run TestLibffiRandom ./internal/libffitest
 
+      # libffi's own test suite, run through goffi (internal/libffisuite,
+      # docs/ABI_COMPLIANCE.md). It needs a C compiler, not libffi.
+      - name: Run libffi's test suite through goffi (Linux, cgo=1)
+        if: runner.os == 'Linux' && matrix.cgo == '1'
+        run: go test -count=1 -v -tags goffi_libffisuite ./internal/libffisuite
+
       # The race detector needs cgo. -race also turns on checkptr, which
       # stops the test when an unsafe.Pointer conversion reaches past a Go
       # allocation: the kind of bug code that copies arguments and results

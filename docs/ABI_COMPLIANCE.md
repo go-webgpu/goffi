@@ -33,12 +33,41 @@ libffi lays out every struct at natural alignment, so packed and `aligned(16)` s
 
 It needs cgo and libffi (`libffi-dev`), builds only with `-tags goffi_libffi`, and links with the internal linker: goffi can't yet be linked with the external one (#72).
 
+cgo and libffi are test tools here, not dependencies of goffi:
+
+- **Kept out of the library:** cgo lives only in the test-only package `internal/libffitest`, behind a build tag. It is never compiled into goffi or into a program that imports goffi, and goffi's own packages stay cgo-free.
+- **Same call path:** goffi already supports `CGO_ENABLED=1`, and a call takes the same path either way. Only the runtime's thread setup differs (`runtime/cgo` instead of goffi's `internal/fakecgo`), and the regular suite runs with cgo off and on.
+- **An independent reference:** libffi is a separate implementation of the same ABIs, used by CPython's ctypes among others. When goffi and libffi agree, that is evidence both are right; when they disagree, the C compiler decides.
+
 ```bash
 CGO_ENABLED=1 go test -tags goffi_libffi -ldflags=-linkmode=internal -run TestLibffiRandom ./internal/libffitest
 CGO_ENABLED=1 go test -tags goffi_libffi -ldflags=-linkmode=internal -run '^$' -fuzz FuzzLibffi ./internal/libffitest
 ```
 
 CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runners.
+
+### libffi's own test suite
+
+`internal/libffisuite` runs libffi's test suite (`testdata/libffi`: `libffi.call`, `libffi.closures` and `libffi.bhaible` from libffi commit 1a4d0e1, unmodified, MIT) against goffi. `shim/` implements the libffi API the tests use (`ffi_prep_cif`, `ffi_call`, closures, `ffi_get_struct_offsets`) on top of goffi, so each test's calls and closures go through goffi, and the test's own checks and expected output decide the result. Like libffi's, those checks compare with the C compiler: each function is also called directly.
+
+Results on Linux amd64, the same on this branch and on `main`:
+
+| Result | Cases |
+|---|---|
+| Pass | 261 |
+| Fail | 0 |
+| Differ from libffi by design | 3: a `void` type of size 0, a 1 GiB struct result, struct nesting past libffi's cap |
+| Unsupported by goffi | 85: 71 closures returning a struct, 13 `long double`, 1 closure taking an over-aligned struct |
+| Skipped | 39: other architectures, libffi's raw and call-plan APIs, its closure allocator, vector types |
+
+The 388 cases are 227 test files plus bhaible's two files, which run one case at a time (161 cases), as libffi runs them. The suite found no goffi bug: those were in packed, array and padding layouts, which libffi's tests don't cover. Breaking goffi's two-register `double` struct return on purpose made 9 of its tests fail.
+
+It needs cgo and a C compiler (not libffi), runs on Linux amd64 and arm64, and builds only with `-tags goffi_libffisuite`. Everything runs in one program built with the internal linker (#72), each test in its own process.
+
+```bash
+CGO_ENABLED=1 go test -tags goffi_libffisuite -v ./internal/libffisuite
+GOFFI_LIBFFI_ONLY=struct_overaligned,test-call CGO_ENABLED=1 go test -tags goffi_libffisuite -v ./internal/libffisuite
+```
 
 ## Where it runs
 
