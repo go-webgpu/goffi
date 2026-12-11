@@ -7,6 +7,7 @@ package libffitest
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -197,6 +198,11 @@ func runCase(data []byte) (sig string, problem string) {
 	} else {
 		err = ffi.PrepareCallInterface(&cif, types.DefaultCall, dRet, dArgs)
 	}
+	if errors.Is(err, ffi.ErrTooManyArguments) {
+		// A documented platform limit (arm64 takes 56 bytes of stack
+		// arguments), not a disagreement with libffi.
+		return sig, errLimit + err.Error()
+	}
 	if err != nil {
 		return sig, "goffi rejects it: " + err.Error()
 	}
@@ -274,8 +280,12 @@ func runCase(data []byte) (sig string, problem string) {
 	return sig, strings.Join(errs, "; ")
 }
 
-// errSkip starts the problem of a signature libffi itself refuses.
-const errSkip = "skip: "
+// errSkip starts the problem of a signature libffi itself refuses, and
+// errLimit that of one past goffi's documented stack limit for arguments.
+const (
+	errSkip  = "skip: "
+	errLimit = "limit: "
+)
 
 // tamper makes every case with an argument wrong on purpose, to check
 // that the comparison catches it.
@@ -294,7 +304,7 @@ func FuzzLibffi(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		sig, p := runCase(data)
-		if strings.HasPrefix(p, errSkip) {
+		if strings.HasPrefix(p, errSkip) || strings.HasPrefix(p, errLimit) {
 			t.Skip(p)
 		}
 		if p != "" {
@@ -311,7 +321,7 @@ func TestLibffiRandom(t *testing.T) {
 		n, _ = strconv.Atoi(s)
 	}
 	rng := rand.New(rand.NewPCG(1, 3))
-	fails, skips, nstruct, nvar := 0, 0, 0, 0
+	fails, skips, limits, nstruct, nvar := 0, 0, 0, 0, 0
 	for i := range n {
 		b := make([]byte, 96)
 		for k := range b {
@@ -331,6 +341,10 @@ func TestLibffiRandom(t *testing.T) {
 			}
 			continue
 		}
+		if strings.HasPrefix(p, errLimit) {
+			limits++
+			continue
+		}
 		if p != "" {
 			fails++
 			if fails <= 20 {
@@ -338,6 +352,6 @@ func TestLibffiRandom(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d cases (%d with structs, %d variadic), %d fail, %d refused by libffi",
-		n, nstruct, nvar, fails, skips)
+	t.Logf("%d cases (%d with structs, %d variadic), %d fail, %d refused by libffi, %d past goffi's stack limit",
+		n, nstruct, nvar, fails, skips, limits)
 }
