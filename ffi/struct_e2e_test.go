@@ -42,11 +42,17 @@ var errNoCCompiler = errors.New("no C compiler for this target")
 // running them impossible here; anything else that keeps the library from
 // loading is a test failure, never a skip.
 func TestMain(m *testing.M) {
-	if runtime.GOOS == "android" {
+	switch {
+	case runtime.GOOS == "android":
 		// Android test binaries run on-device, where invoking a host compiler
 		// is neither meaningful nor available.
 		structTestLibSkip = "android tests run on-device without a C compiler"
-	} else {
+	case os.Getenv("GOFFI_ABI_CHILD") != "":
+		// A child process of TestABIConformance_Generated runs only that
+		// test. Its parent has the library loaded, and on Windows a loaded
+		// DLL cannot be rebuilt.
+		structTestLibSkip = "not needed in a TestABIConformance_Generated child process"
+	default:
 		var err error
 		if path := os.Getenv(structTestLibEnv); path != "" {
 			err = loadStructTestLib(path)

@@ -22,6 +22,24 @@ GOFFI_ABI_REPORT=report.md go test -run TestABIConformance ./ffi   # the tables 
 
 A failure prints the seed and case that reproduce it; `GOFFI_ABI_KEEP=<dir>` keeps the C source. A new failure goes into the corpus with its fix.
 
+### Against libffi
+
+`internal/libffitest` checks goffi against libffi instead of a compiler, with no compile step, so it runs as a Go fuzz test. Each case builds one signature as a goffi descriptor and as a libffi type, and goffi calls a libffi closure of it:
+
+- **Layout:** goffi's struct size, alignment and member offsets against libffi's.
+- **Calls:** the closure records the arguments as libffi decodes them, and returns a byte pattern. The test compares both, skipping padding. Variadic calls are included.
+
+libffi lays out every struct at natural alignment, so packed and `aligned(16)` structs stay with the compiler test above. The libffi closure doesn't call back into goffi, so callbacks aren't covered here either.
+
+It needs cgo and libffi (`libffi-dev`), builds only with `-tags goffi_libffi`, and links with the internal linker: goffi can't yet be linked with the external one (#72).
+
+```bash
+CGO_ENABLED=1 go test -tags goffi_libffi -ldflags=-linkmode=internal -run TestLibffiRandom ./internal/libffitest
+CGO_ENABLED=1 go test -tags goffi_libffi -ldflags=-linkmode=internal -run '^$' -fuzz FuzzLibffi ./internal/libffitest
+```
+
+CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runners.
+
 ## Where it runs
 
 | Platform | In CI | Compilers |
