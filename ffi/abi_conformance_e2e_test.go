@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
+
+//go:build linux && amd64 && !goffi_static
+
+package ffi
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/go-webgpu/goffi/types"
+)
+
+// TestABIConformance_Generated checks goffi against the C compiler on
+// generated types and signatures. For every generated struct it compares
+// the size and alignment goffi computes with sizeof and _Alignof; for every
+// generated function it calls through goffi and checks, byte by byte, the
+// arguments the C function received and the value it returned. Padding is
+// not compared: the psABI leaves it undefined.
+//
+// Each C compiler found for this architecture ($CC, gcc, clang, cc; the
+// same compiler under two names runs once) builds the same source. The calls
+// run in a child process, so a case that crashes is reported and the rest
+// still run. A signature over a documented platform limit
+// (ErrTooManyArguments) counts as unsupported, not as a failure.
+//
+//	GOFFI_ABI_SEED=<n>|random   generator seed (default 1)
+//	GOFFI_ABI_CASES=<n>         number of functions (default 400, 100 with -short)
+//	GOFFI_ABI_KEEP=<dir>        write the generated C source there
+func TestABIConformance_Generated(t *testing.T) {
+	if os.Getenv("GOFFI_ABI_CHILD") != "" {
+		abiChild(t)
+		return
+	}
+	seed, n := abiParams(t)
+	g := newGenerator(seed)
+	cases := g.cases(n)
+
+	compilers := abiCompilers(t)
+	dir := os.Getenv("GOFFI_ABI_KEEP")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "abi_gen.c")
+	if err := os.WriteFile(src, []byte(g.cSource(cases)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("seed %d, %d functions, %d struct types; reproduce with GOFFI_ABI_SEED=%d GOFFI_ABI_CASES=%d",
+		seed, n, len(g.structs), seed, n)
+
+	for _, cc := range compilers {
+		t.Run(filepath.Base(cc), func(t *testing.T) {
+			so := filepath.Join(dir, "libabi_"+filepath.Base(cc)+abiLibExt())
+			if out, err := exec.Command(cc, abiBuildArgs(so, src)...).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", cc, err, out)
+			}
+			lib, err := LoadLibrary(so)
+			if err != nil {
+				t.Fatal(err)
+			}
+			abiCheckLayouts(t, lib, g.structs)
+			abiCheckCalls(t, so, seed, cases)
+		})
+	}
+}
+
+// abiCompilers returns the C compilers for this architecture, each once.
+// With none, the test skips, or fails when GOFFI_REQUIRE_TESTLIB=1 (CI sets
+// it where the runner has a compiler for its own architecture).
+func abiCompilers(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	seen := map[string]bool{}
+	for _, name := range []string{os.Getenv("CC"), "gcc", "clang", "cc"} {
+		if name == "" {
+			continue
+		}
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		if triple := ccTargetTriple(path); triple != "" && !tripleMatchesGOARCH(triple) {
+			t.Logf("%s targets %s, not %s", name, triple, runtime.GOARCH)
+			continue
+		}
+		// cc is often a link to gcc; on macOS gcc and clang are both
+		// Apple clang and print the same version line.
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			real = path
+		}
+		v, _ := exec.Command(path, "--version").Output()
+		version := firstLine(string(v))
+		if seen[real] || seen[version] {
+			continue
+		}
+		seen[real], seen[version] = true, true
+		out = append(out, path)
+	}
+	if len(out) == 0 {
+		if os.Getenv("GOFFI_REQUIRE_TESTLIB") == "1" {
+			t.Fatal("no C compiler for " + runtime.GOARCH)
+		}
+		t.Skip("no C compiler for " + runtime.GOARCH)
+	}
+	return out
+}
+
+func abiBuildArgs(so, src string) []string {
+	switch runtime.GOOS {
+	case "windows":
+		return []string{"-shared", "-O1", "-o", so, src}
+	}
+	return []string{"-shared", "-fPIC", "-O1", "-o", so, src}
+}
+
+func abiLibExt() string {
+	switch runtime.GOOS {
+	case "windows":
+		return ".dll"
+	case "darwin":
+		return ".dylib"
+	}
+	return ".so"
+}
+
+func abiParams(t *testing.T) (seed uint64, n int) {
+	seed, n = 1, 400
+	if testing.Short() {
+		n = 100
+	}
+	switch s := os.Getenv("GOFFI_ABI_SEED"); s {
+	case "":
+	case "random":
+		seed = uint64(time.Now().UnixNano())
+	default:
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			t.Fatalf("GOFFI_ABI_SEED: %v", err)
+		}
+		seed = v
+	}
+	if s := os.Getenv("GOFFI_ABI_CASES"); s != "" {
+		v, err := strconv.Atoi(s)
+		if err != nil || v < 1 {
+			t.Fatalf("GOFFI_ABI_CASES: %q", s)
+		}
+		n = v
+	}
+	return seed, n
+}
+
+// abiOracle asks the compiled code for the layout of struct t: sizeof,
+// _Alignof, and the offset and size of each scalar. It is a scalar-only
+// call (pointer in, int64 out), which does not depend on what is checked.
+func abiOracle(lib unsafe.Pointer, t *genType) (size, align uintptr, leaves []genLeaf, err error) {
+	fn, err := GetSymbol(lib, "lay_"+t.name)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	var cif types.CallInterface
+	if err = PrepareCallInterface(&cif, types.DefaultCall, types.SInt64TypeDescriptor,
+		[]*types.TypeDescriptor{types.PointerTypeDescriptor}); err != nil {
+		return 0, 0, nil, err
+	}
+	buf := make([]int64, 2+2*len(t.leaves("", 0, nil))+16)
+	p := unsafe.Pointer(&buf[0])
+	var cnt int64
+	if _, err = CallFunction(&cif, fn, unsafe.Pointer(&cnt), []unsafe.Pointer{unsafe.Pointer(&p)}); err != nil {
+		return 0, 0, nil, err
+	}
+	if cnt < 2 || int(cnt) > len(buf) || cnt%2 != 0 {
+		return 0, 0, nil, fmt.Errorf("lay_%s returned %d words", t.name, cnt)
+	}
+	for i := 2; i < int(cnt); i += 2 {
+		leaves = append(leaves, genLeaf{off: uintptr(buf[i]), size: uintptr(buf[i+1])})
+	}
+	return uintptr(buf[0]), uintptr(buf[1]), leaves, nil
+}
+
+// abiCheckLayouts compares, for each struct, the model with the compiler
+// (a mismatch is a bug in the generator, not in goffi) and goffi's size and
+// alignment with the compiler.
+func abiCheckLayouts(t *testing.T, lib unsafe.Pointer, structs []*genType) {
+	t.Helper()
+	bad := 0
+	for _, st := range structs {
+		size, align, leaves, err := abiOracle(lib, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model := st.leaves("", 0, nil)
+		same := size == st.size && align == st.align && len(model) == len(leaves)
+		for i := 0; same && i < len(model); i++ {
+			same = model[i].off == leaves[i].off && model[i].size == leaves[i].size
+		}
+		if !same {
+			t.Errorf("generator: %s model {size %d align %d} differs from the compiler {size %d align %d}",
+				st.name, st.size, st.align, size, align)
+			continue
+		}
+		d := st.descriptor(st.align)
+		var cif types.CallInterface
+		if err := PrepareCallInterface(&cif, types.DefaultCall, d, nil); err != nil {
+			bad++
+			t.Errorf("layout %s: goffi rejects the descriptor: %v", st.name, err)
+			continue
+		}
+		if d.Size != size || d.Alignment != align {
+			bad++
+			t.Errorf("layout %s: goffi {size %d align %d}, C {size %d align %d}", st.name, d.Size, d.Alignment, size, align)
+		}
+	}
+	t.Logf("layout: %d struct types, %d differ from C", len(structs), bad)
+}
+
+// abiCheckCalls runs the call checks in child processes, restarting after a
+// crash with the next case, and reports the results by feature.
+func abiCheckCalls(t *testing.T, so string, seed uint64, cases []genCase) {
+	t.Helper()
+	failed := map[int]string{}
+	unsupported := map[int]bool{}
+	for from := 0; from < len(cases); {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestABIConformance_Generated$", "-test.count=1")
+		cmd.Env = append(os.Environ(),
+			"GOFFI_ABI_CHILD="+so,
+			"GOFFI_ABI_SEED="+strconv.FormatUint(seed, 10),
+			"GOFFI_ABI_CASES="+strconv.Itoa(len(cases)),
+			"GOFFI_ABI_FROM="+strconv.Itoa(from))
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, _ := cmd.Output()
+		started, done := -1, false
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		for sc.Scan() {
+			f := strings.SplitN(sc.Text(), " ", 4)
+			if len(f) < 2 || f[0] != "abi:" {
+				continue
+			}
+			switch f[1] {
+			case "start":
+				started, _ = strconv.Atoi(f[2])
+			case "ok":
+				started = -1
+			case "unsupported":
+				id, _ := strconv.Atoi(f[2])
+				unsupported[id] = true
+				started = -1
+			case "fail":
+				id, _ := strconv.Atoi(f[2])
+				failed[id] = f[3]
+				started = -1
+			case "done":
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+		if started < 0 {
+			t.Fatalf("child stopped outside a call:\n%s", tail(stderr.String(), 20))
+		}
+		failed[started] = "crashed: " + firstLine(stderr.String())
+		from = started + 1
+	}
+
+	ids := make([]int, 0, len(failed))
+	for id := range failed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for i, id := range ids {
+		if i == 25 {
+			t.Errorf("... and %d more", len(ids)-i)
+			break
+		}
+		t.Errorf("%s\n\t%s", cases[id].prototype(), failed[id])
+	}
+
+	// By feature: the start of a compliance table.
+	type tally struct{ n, bad, unsup int }
+	byFeature := map[string]*tally{}
+	for _, c := range cases {
+		for _, f := range c.features() {
+			if byFeature[f] == nil {
+				byFeature[f] = &tally{}
+			}
+			byFeature[f].n++
+			if _, ok := failed[c.id]; ok {
+				byFeature[f].bad++
+			}
+			if unsupported[c.id] {
+				byFeature[f].unsup++
+			}
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "calls: %d functions, %d fail, %d unsupported (over a platform limit)\n",
+		len(cases), len(failed), len(unsupported))
+	names := make([]string, 0, len(byFeature))
+	for f := range byFeature {
+		names = append(names, f)
+	}
+	slices.Sort(names)
+	for _, f := range names {
+		fmt.Fprintf(&b, "\t%-22s %4d cases %4d fail %4d unsupported\n", f, byFeature[f].n, byFeature[f].bad, byFeature[f].unsup)
+	}
+	t.Log(b.String())
+}
+
+// abiChild runs the call checks from GOFFI_ABI_FROM on and prints one line
+// per case to stdout, "start" before each call so a crash can be placed.
+func abiChild(t *testing.T) {
+	seed, n := abiParams(t)
+	from, _ := strconv.Atoi(os.Getenv("GOFFI_ABI_FROM"))
+	g := newGenerator(seed)
+	cases := g.cases(n)
+	lib, err := LoadLibrary(os.Getenv("GOFFI_ABI_CHILD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oracle := map[*genType][]genLeaf{}
+	leavesOf := func(a *genType) []genLeaf {
+		if a.scalar != nil {
+			return []genLeaf{{size: a.size}}
+		}
+		if l, ok := oracle[a]; ok {
+			return l
+		}
+		_, _, l, err := abiOracle(lib, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oracle[a] = l
+		return l
+	}
+	for _, c := range cases[from:] {
+		fmt.Printf("abi: start %d\n", c.id)
+		switch msg, err := abiCall(lib, c, leavesOf); {
+		case errors.Is(err, ErrTooManyArguments):
+			fmt.Printf("abi: unsupported %d %v\n", c.id, err)
+		case err != nil:
+			fmt.Printf("abi: fail %d %v\n", c.id, err)
+		case msg != "":
+			fmt.Printf("abi: fail %d %s\n", c.id, msg)
+		default:
+			fmt.Printf("abi: ok %d\n", c.id)
+		}
+	}
+	fmt.Println("abi: done")
+}
+
+// abiCall calls case c through goffi and returns "" when every argument
+// arrived and the result came back, or what differed; err is set when goffi
+// refused the signature or the call.
+func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (string, error) {
+	fn, err := GetSymbol(lib, c.fn())
+	if err != nil {
+		return "", err
+	}
+	argTypes := make([]*types.TypeDescriptor, 0, len(c.args)+1)
+	for _, a := range c.args {
+		argTypes = append(argTypes, a.descriptor(a.natAlign()))
+	}
+	argTypes = append(argTypes, types.PointerTypeDescriptor)
+	ret := types.VoidTypeDescriptor
+	if c.ret != nil {
+		ret = c.ret.descriptor(c.ret.natAlign())
+	}
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, ret, argTypes); err != nil {
+		return "", fmt.Errorf("goffi rejects the signature: %w", err)
+	}
+
+	// Arguments: a byte pattern per argument, in 8-byte aligned memory with
+	// room to spare, since goffi loads whole eightbytes.
+	avalue := make([]unsafe.Pointer, 0, len(argTypes))
+	ins := make([][]byte, len(c.args))
+	var total uintptr
+	for i, a := range c.args {
+		words := make([]uint64, a.size/8+2)
+		in := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), a.size)
+		for k := range in {
+			in[k] = byte(0x40 + i*17 + k*5)
+		}
+		ins[i] = in
+		avalue = append(avalue, unsafe.Pointer(&words[0]))
+		total += a.size
+	}
+	out := bytes.Repeat([]byte{0xEE}, int(total)+64)
+	op := unsafe.Pointer(&out[0])
+	avalue = append(avalue, unsafe.Pointer(&op))
+
+	retWords := make([]uint64, 16)
+	if c.ret != nil {
+		retWords = make([]uint64, c.ret.size/8+16)
+	}
+	rb := unsafe.Slice((*byte)(unsafe.Pointer(&retWords[0])), len(retWords)*8)
+	for k := range rb {
+		rb[k] = 0xEE
+	}
+
+	if _, err := CallFunction(&cif, fn, unsafe.Pointer(&retWords[0]), avalue); err != nil {
+		return "", fmt.Errorf("call: %w", err)
+	}
+	runtime.KeepAlive(ins)
+
+	var errs []string
+	var off uintptr
+	for i, a := range c.args {
+		got := out[off : off+a.size]
+		for _, l := range leavesOf(a) {
+			if !bytes.Equal(got[l.off:l.off+l.size], ins[i][l.off:l.off+l.size]) {
+				errs = append(errs, fmt.Sprintf("arg %d (%s): got %x, want %x", i, a.cName(), got, ins[i]))
+				break
+			}
+		}
+		off += a.size
+	}
+	if c.ret != nil {
+		want := make([]byte, c.ret.size)
+		for k := range want {
+			want[k] = c.retSeed() + byte(k*7)
+		}
+		got := rb[:c.ret.size]
+		for _, l := range leavesOf(c.ret) {
+			if !bytes.Equal(got[l.off:l.off+l.size], want[l.off:l.off+l.size]) {
+				errs = append(errs, fmt.Sprintf("result (%s): got %x, want %x", c.ret.cName(), got, want))
+				break
+			}
+		}
+		if c.ret.scalar == nil && !allBytes(rb[c.ret.size:], 0xEE) {
+			errs = append(errs, fmt.Sprintf("result (%s): goffi wrote past its %d bytes", c.ret.cName(), c.ret.size))
+		}
+	}
+	return strings.Join(errs, "; "), nil
+}
+
+// features names what case c exercises, to count failures by feature.
+func (c genCase) features() []string {
+	set := map[string]bool{}
+	var walk func(t *genType)
+	walk = func(t *genType) {
+		switch t.pack {
+		case 1:
+			set["packed"] = true
+		case 2, 4:
+			set["#pragma pack"] = true
+		}
+		if t.capped {
+			set["capped descriptor"] = true
+		}
+		for _, f := range t.fields {
+			switch {
+			case f.t.scalar == nil:
+				set["nested struct"] = true
+				walk(f.t)
+			case f.flat:
+				set["flat array member"] = true
+			case f.count > 0:
+				set["array member"] = true
+			}
+			if f.t.scalar != nil && (f.t.scalar.c == "float" || f.t.scalar.c == "double") {
+				set["float member"] = true
+			}
+		}
+	}
+	for _, a := range c.args {
+		if a.scalar == nil {
+			set["struct arg"] = true
+			if a.size > 16 {
+				set["struct arg > 16 B"] = true
+			}
+			walk(a)
+		}
+	}
+	if len(c.args)+1 > 6 {
+		set["more than 6 args"] = true
+	}
+	switch {
+	case c.ret == nil:
+		set["void result"] = true
+	case c.ret.scalar != nil:
+		set["scalar result"] = true
+	default:
+		set["struct result"] = true
+		if c.ret.size > 16 {
+			set["struct result > 16 B"] = true
+		}
+		walk(c.ret)
+	}
+	out := make([]string, 0, len(set))
+	for f := range set {
+		out = append(out, f)
+	}
+	return out
+}
+
+func allBytes(b []byte, v byte) bool {
+	for _, x := range b {
+		if x != v {
+			return false
+		}
+	}
+	return true
+}
+
+func firstLine(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			return l
+		}
+	}
+	return "(no output)"
+}
+
+func tail(s string, n int) string {
+	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	return strings.Join(l[max(0, len(l)-n):], "\n")
+}

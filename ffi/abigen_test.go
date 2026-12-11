@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
+
+//go:build linux && amd64 && !goffi_static
+
+package ffi
+
+// Random C types and functions for TestABIConformance_Generated.
+//
+// The generator builds a C struct type, its layout under the C rules, and the
+// goffi descriptor a user would write for it. The C compiler is the oracle:
+// the generated source reports sizeof, _Alignof and offsetof of every scalar,
+// and each generated function copies its arguments into a buffer and returns
+// a known byte pattern, so a call through goffi can be checked byte by byte.
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
+
+	"github.com/go-webgpu/goffi/types"
+)
+
+type genScalar struct {
+	c    string
+	size uintptr
+	desc *types.TypeDescriptor
+}
+
+var genScalars = []genScalar{
+	{"int8_t", 1, types.SInt8TypeDescriptor},
+	{"uint8_t", 1, types.UInt8TypeDescriptor},
+	{"int16_t", 2, types.SInt16TypeDescriptor},
+	{"uint16_t", 2, types.UInt16TypeDescriptor},
+	{"int32_t", 4, types.SInt32TypeDescriptor},
+	{"uint32_t", 4, types.UInt32TypeDescriptor},
+	{"int64_t", 8, types.SInt64TypeDescriptor},
+	{"uint64_t", 8, types.UInt64TypeDescriptor},
+	{"float", 4, types.FloatTypeDescriptor},
+	{"double", 8, types.DoubleTypeDescriptor},
+	{"void *", 8, types.PointerTypeDescriptor},
+}
+
+// genType is a scalar or a struct. For a struct, pack is 0 for the natural
+// layout, 1 for __attribute__((packed)), and 2 or 4 for #pragma pack(n).
+// capped selects how the descriptor of a packed struct is written: members
+// keep their predefined descriptors and the struct's own Alignment caps
+// them (the README's form), instead of each member carrying its alignment.
+type genType struct {
+	scalar *genScalar
+	name   string
+	pack   uintptr
+	capped bool
+	fields []genField
+	size   uintptr // C layout, from the model
+	align  uintptr
+}
+
+// genField is a struct member; count > 0 makes it an array of a scalar.
+// A flat array is described as one member of the element's kind whose Size
+// is the whole array, as uint8_t data[7] is a 7-byte UInt8Type.
+type genField struct {
+	t     *genType
+	count int
+	flat  bool
+}
+
+// genLeaf is one scalar of a struct, at any nesting depth, as C lays it out.
+type genLeaf struct {
+	path string // offsetof designator, e.g. "f2.f0[1]"
+	off  uintptr
+	size uintptr
+}
+
+func (t *genType) natAlign() uintptr {
+	if t.scalar != nil {
+		return t.scalar.size
+	}
+	return t.align
+}
+
+// cName is the type as written in C.
+func (t *genType) cName() string {
+	if t.scalar != nil {
+		return t.scalar.c
+	}
+	return "struct " + t.name
+}
+
+func (t *genType) memberAlign(f genField) uintptr {
+	a := f.t.natAlign()
+	if t.pack > 0 && a > t.pack {
+		a = t.pack
+	}
+	return a
+}
+
+func alignUp(v, a uintptr) uintptr { return (v + a - 1) &^ (a - 1) }
+
+// layout computes size and alignment by the C rules (the model the
+// compiler's own answers are checked against before goffi is).
+func (t *genType) layout() {
+	var off uintptr
+	maxA := uintptr(1)
+	for _, f := range t.fields {
+		a := t.memberAlign(f)
+		off = alignUp(off, a) + f.t.size*uintptr(max(1, f.count))
+		maxA = max(maxA, a)
+	}
+	t.size, t.align = alignUp(off, maxA), maxA
+}
+
+// leaves lists the scalars of t in declaration order with their C offsets.
+func (t *genType) leaves(prefix string, base uintptr, out []genLeaf) []genLeaf {
+	var off uintptr
+	for i, f := range t.fields {
+		off = alignUp(off, t.memberAlign(f))
+		name := fmt.Sprintf("%sf%d", prefix, i)
+		switch {
+		case f.t.scalar == nil:
+			out = f.t.leaves(name+".", base+off, out)
+		case f.count == 0:
+			out = append(out, genLeaf{name, base + off, f.t.size})
+		default:
+			for k := range f.count {
+				out = append(out, genLeaf{fmt.Sprintf("%s[%d]", name, k), base + off + uintptr(k)*f.t.size, f.t.size})
+			}
+		}
+		off += f.t.size * uintptr(max(1, f.count))
+	}
+	return out
+}
+
+// descriptor returns the goffi descriptor for t placed with alignment a.
+// Every call returns new descriptors, since PrepareCallInterface fills in
+// the size and alignment of a natural struct (Size 0) in place.
+//
+// A natural struct at its natural alignment is left for goffi to lay out,
+// as a user would write it. A packed struct is filled in by hand, and so is
+// everything inside it: goffi computes a Size 0 member only when it lays out
+// the enclosing struct itself. Its members carry the alignment C gives them,
+// or, when capped, their own and the struct's Alignment caps them; capped
+// applies only where the struct sits at its own alignment, since a smaller
+// one would cap its members below what C uses.
+func (t *genType) descriptor(a uintptr) *types.TypeDescriptor { return t.desc(a, false) }
+
+func (t *genType) desc(a uintptr, inHandFilled bool) *types.TypeDescriptor {
+	if t.scalar != nil {
+		if a == t.scalar.size {
+			return t.scalar.desc
+		}
+		d := *t.scalar.desc
+		d.Alignment = a
+		return &d
+	}
+	d := &types.TypeDescriptor{Kind: types.StructType}
+	handFilled := inHandFilled || t.pack > 0 || a != t.align
+	capped := t.capped && a == t.align
+	for _, f := range t.fields {
+		ma := t.memberAlign(f)
+		if capped {
+			ma = f.t.natAlign()
+		}
+		if f.flat {
+			m := *f.t.scalar.desc
+			m.Size = f.t.size * uintptr(f.count)
+			m.Alignment = 0 // the kind's
+			if t.pack > 0 && !capped {
+				m.Alignment = ma
+			}
+			d.Members = append(d.Members, &m)
+			continue
+		}
+		m := f.t.desc(ma, handFilled)
+		for range max(1, f.count) {
+			d.Members = append(d.Members, m)
+		}
+	}
+	if handFilled {
+		d.Size, d.Alignment = t.size, a
+	}
+	return d
+}
+
+// genCase is one C function: ret f<id>(args..., uint8_t *out).
+// ret is nil for void.
+type genCase struct {
+	id   int
+	ret  *genType
+	args []*genType
+}
+
+func (c genCase) fn() string { return fmt.Sprintf("f%d", c.id) }
+
+// retSeed is the first byte of the pattern f<id> returns.
+func (c genCase) retSeed() byte { return byte(0x21 + c.id*13) }
+
+func (c genCase) prototype() string {
+	var b strings.Builder
+	ret := "void"
+	if c.ret != nil {
+		ret = c.ret.cName()
+	}
+	fmt.Fprintf(&b, "%s %s(", ret, c.fn())
+	for i, a := range c.args {
+		fmt.Fprintf(&b, "%s a%d, ", a.cName(), i)
+	}
+	b.WriteString("uint8_t *out)")
+	return b.String()
+}
+
+type generator struct {
+	r       *rand.Rand
+	structs []*genType // in definition order: members before their users
+}
+
+func newGenerator(seed uint64) *generator {
+	return &generator{r: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))}
+}
+
+func (g *generator) scalar() *genType {
+	s := &genScalars[g.r.IntN(len(genScalars))]
+	return &genType{scalar: s, size: s.size, align: s.size}
+}
+
+func (g *generator) structType(depth int) *genType {
+	t := &genType{}
+	switch g.r.IntN(8) {
+	case 4, 5:
+		t.pack = 1
+	case 6:
+		t.pack = 2
+	case 7:
+		t.pack = 4
+	}
+	t.capped = t.pack > 0 && g.r.IntN(2) == 0
+	for range 1 + g.r.IntN(5) {
+		switch x := g.r.IntN(10); {
+		case x < 2 && depth < 2:
+			t.fields = append(t.fields, genField{t: g.structType(depth + 1)})
+		case x < 4:
+			t.fields = append(t.fields, genField{t: g.scalar(), count: 2 + g.r.IntN(3), flat: g.r.IntN(2) == 0})
+		default:
+			t.fields = append(t.fields, genField{t: g.scalar()})
+		}
+	}
+	// Named after its members, which append themselves first.
+	t.name = fmt.Sprintf("s%d", len(g.structs))
+	t.layout()
+	g.structs = append(g.structs, t)
+	return t
+}
+
+func (g *generator) argType() *genType {
+	if g.r.IntN(10) < 4 {
+		return g.structType(0)
+	}
+	return g.scalar()
+}
+
+func (g *generator) cases(n int) []genCase {
+	out := make([]genCase, n)
+	for i := range out {
+		c := genCase{id: i}
+		switch x := g.r.IntN(10); {
+		case x < 2:
+		case x < 6:
+			c.ret = g.scalar()
+		default:
+			c.ret = g.structType(0)
+		}
+		for range 1 + g.r.IntN(10) {
+			c.args = append(c.args, g.argType())
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// cSource is the C file for cases: the struct definitions, lay_<struct>
+// (sizeof, _Alignof, then offset and size of each scalar) and the functions.
+func (g *generator) cSource(cases []genCase) string {
+	var b strings.Builder
+	b.WriteString("#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n")
+	b.WriteString("#ifdef _WIN32\n#define EXPORT __declspec(dllexport)\n#else\n" +
+		"#define EXPORT __attribute__((visibility(\"default\")))\n#endif\n\n")
+	b.WriteString("static void fill(void *p, size_t n, unsigned seed) {\n" +
+		"\tunsigned char *b = p;\n\tfor (size_t i = 0; i < n; i++) b[i] = (unsigned char)(seed + i * 7);\n}\n\n")
+	for _, t := range g.structs {
+		switch t.pack {
+		case 0:
+			fmt.Fprintf(&b, "struct %s {\n", t.name)
+		case 1:
+			fmt.Fprintf(&b, "struct __attribute__((packed)) %s {\n", t.name)
+		default:
+			fmt.Fprintf(&b, "#pragma pack(push, %d)\nstruct %s {\n", t.pack, t.name)
+		}
+		for i, f := range t.fields {
+			if f.count > 0 {
+				fmt.Fprintf(&b, "\t%s f%d[%d];\n", f.t.cName(), i, f.count)
+			} else {
+				fmt.Fprintf(&b, "\t%s f%d;\n", f.t.cName(), i)
+			}
+		}
+		b.WriteString("};\n")
+		if t.pack > 1 {
+			b.WriteString("#pragma pack(pop)\n")
+		}
+		fmt.Fprintf(&b, "EXPORT int64_t lay_%s(int64_t *o) {\n\tint n = 0;\n", t.name)
+		fmt.Fprintf(&b, "\to[n++] = sizeof(struct %[1]s);\n\to[n++] = _Alignof(struct %[1]s);\n", t.name)
+		for _, l := range t.leaves("", 0, nil) {
+			fmt.Fprintf(&b, "\to[n++] = offsetof(struct %[1]s, %[2]s); o[n++] = sizeof(((struct %[1]s *)0)->%[2]s);\n", t.name, l.path)
+		}
+		b.WriteString("\treturn n;\n}\n\n")
+	}
+	for _, c := range cases {
+		fmt.Fprintf(&b, "EXPORT %s {\n\tsize_t o = 0;\n", c.prototype())
+		for i := range c.args {
+			fmt.Fprintf(&b, "\tmemcpy(out + o, &a%[1]d, sizeof a%[1]d); o += sizeof a%[1]d;\n", i)
+		}
+		if c.ret != nil {
+			fmt.Fprintf(&b, "\t%s r;\n\tfill(&r, sizeof r, %d);\n\treturn r;\n", c.ret.cName(), c.retSeed())
+		}
+		b.WriteString("}\n\n")
+	}
+	return b.String()
+}
