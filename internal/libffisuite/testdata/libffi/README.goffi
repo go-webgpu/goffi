@@ -1,0 +1,8 @@
+These are libffi's own tests, from https://github.com/libffi/libffi at
+commit 1a4d0e1 (master, 2026-12-07), unmodified: the C sources of
+testsuite/libffi.call, testsuite/libffi.closures and testsuite/libffi.bhaible.
+libffi is MIT-licensed; see LICENSE in this directory.
+
+internal/libffisuite runs them against goffi: shim/ implements the libffi
+API on top of goffi, so the tests compile unchanged. To update, copy the
+same files from a newer libffi commit and rerun TestLibffiSuite.
