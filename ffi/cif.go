@@ -220,13 +220,17 @@ const maxStructDepth = 256
 // structs goffi laid out itself used to be walked, so
 // packed { struct { uint8_t; uint16_t; } in; float f; } with the inner
 // struct left at Size 0 was rejected as smaller than its members.
+//
+// It also gives a scalar member with Size 0 its kind's size. depth is how
+// many structs enclose t; deeper than maxStructDepth is an error.
 func initializeStruct(t *types.TypeDescriptor, depth int) error {
 	if t == nil {
 		return nil
 	}
 	if t.Kind != types.StructType {
 		// {Kind: SInt32Type} without a size: as a struct member it
-		// took no room and moved every member after it.
+		// took no room and moved every member after it. A scalar's size
+		// is its natural alignment on every target goffi supports.
 		if t.Size == 0 && t.Kind != types.VoidType && isValidType(t) {
 			t.Size = naturalAlign(t)
 		}
@@ -343,7 +347,8 @@ func checkLayout(t *types.TypeDescriptor) string {
 	}
 	if t.Kind != types.StructType {
 		// A scalar is its kind's size, or a multiple of it standing for
-		// an array (uint8_t data[7] as a 7-byte UInt8Type).
+		// an array (uint8_t data[7] as a 7-byte UInt8Type). The kind's
+		// size is its natural alignment on every target goffi supports.
 		if k := naturalAlign(t); t.Size == 0 || t.Size%k != 0 {
 			return fmt.Sprintf("size %d is not a multiple of the kind's size %d", t.Size, k)
 		}
