@@ -111,6 +111,13 @@ func (i *Implementation) Execute(
 				}
 			}
 
+		case locSplit:
+			// A composite from X<reg> through X7, the rest at the bottom of
+			// the stack (Windows variadic calls).
+			src := unsafe.Slice((*byte)(val), t.Size)
+			n := copy(gprMem[loc.reg*8:], src)
+			copy(stackMem[loc.offset:], src[n:])
+
 		case locStack:
 			dst := stackMem[loc.offset:]
 			if loc.widen {
