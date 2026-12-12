@@ -192,11 +192,14 @@ var callbackWrap_call = callbackWrap
 //   - Integers: RDI, RSI, RDX, RCX, R8, R9 (6 registers, 48 bytes)
 //   - Stack arguments follow in memory, one 8-byte slot per scalar
 //
-// The return value is stored in a.result in its native register representation
-// (integers and pointers as is, float32 as math.Float32bits zero-extended,
-// float64 as math.Float64bits). The dispatcher loads a.result into both RAX and
-// XMM0; the register the caller does not read for the declared return type is
-// caller-saved, so writing both is ABI-neutral.
+// A scalar result is stored in a.result and a.fresult, which the dispatcher
+// loads into RAX and XMM0, in its native register representation (integers
+// and pointers as is, float32 as math.Float32bits zero-extended, float64 as
+// math.Float64bits); the register the caller does not read for the declared
+// return type is caller-saved, so writing both is ABI-neutral. A struct
+// result of up to 16 bytes goes one eightbyte per register by class:
+// result and result2 (RAX, RDX), fresult and fresult2 (XMM0, XMM1). A larger
+// one is copied to the caller's buffer, whose address goes back in RAX.
 //
 // This function uses reflection to dynamically convert the register values into
 // properly-typed Go values, which adds some overhead but provides type safety.
