@@ -46,7 +46,7 @@ CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runner
 |---|---|---|
 | Linux amd64 | yes | gcc, clang |
 | Linux arm64 | with #149 | gcc |
-| macOS amd64, arm64 | with #150 | Apple clang |
+| macOS amd64, arm64 | yes | Apple clang |
 | Windows amd64 | with #151 | clang or gcc from the runner |
 | Windows arm64 | with #151, with clang from MSYS2 CLANGARM64 | clang |
 | FreeBSD amd64 | with #152 (VM) | cc (clang) |
