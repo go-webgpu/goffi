@@ -163,7 +163,8 @@ func classifyArgumentARM64(t *types.TypeDescriptor, abi types.CallingConvention)
 }
 
 // isHomogeneousFloatAggregate checks if a struct is an HFA (Homogeneous Floating-point Aggregate).
-// An HFA contains 1-4 total floating-point members (float32 or float64) of the same type, possibly nested.
+// An HFA contains 1-4 total floating-point members (float32 or float64) of the same type, possibly nested,
+// and no padding.
 func isHomogeneousFloatAggregate(t *types.TypeDescriptor) (bool, int, types.TypeKind) {
 	if t.Kind != types.StructType {
 		return false, 0, types.VoidType
@@ -213,6 +214,17 @@ func isHomogeneousFloatAggregate(t *types.TypeDescriptor) (bool, int, types.Type
 	}
 
 	if !walk(t) || elementKind == invalidKind || totalCount == 0 {
+		return false, 0, types.VoidType
+	}
+	// An HFA has no padding: struct __attribute__((aligned(16))) { double d; }
+	// is 16 bytes and goes in X registers, not D0 (clang checks the same:
+	// the size must be the element size times the count). A struct not
+	// laid out yet (Size 0) is not checked.
+	elem := uintptr(8)
+	if elementKind == types.FloatType {
+		elem = 4
+	}
+	if t.Size != 0 && t.Size != elem*uintptr(totalCount) {
 		return false, 0, types.VoidType
 	}
 
