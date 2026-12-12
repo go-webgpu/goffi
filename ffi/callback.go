@@ -39,11 +39,11 @@ type callbackEntry struct {
 	fn         reflect.Value
 	fast       callbackFast // direct call for a fast-path signature, else nil
 	stackWords int          // stack words of the arguments
-	args       []callbackArg
+	params     []callbackParam
 }
 
-// callbackArg is one argument's type and its place in the argument block.
-type callbackArg struct {
+// callbackParam is one parameter's type and its place in the argument block.
+type callbackParam struct {
 	typ  reflect.Type
 	kind reflect.Kind
 	p    callbackPlacement
@@ -122,13 +122,13 @@ func newCallback(fn any, fast bool) uintptr {
 		panic("ffi: callback limit reached (2000 callbacks maximum)")
 	}
 
-	e := &callbackEntry{fn: val, stackWords: stackWords, args: make([]callbackArg, typ.NumIn())}
+	e := &callbackEntry{fn: val, stackWords: stackWords, params: make([]callbackParam, typ.NumIn())}
 	var alloc archamd64.SysVAllocator
-	for i := range e.args {
+	for i := range e.params {
 		t := typ.In(i)
-		e.args[i] = callbackArg{typ: t, kind: t.Kind(), p: placeCallbackArg(&alloc, t)}
+		e.params[i] = callbackParam{typ: t, kind: t.Kind(), p: placeCallbackArg(&alloc, t)}
 	}
-	if fast && fastPlacementMatches(e.args) {
+	if fast && fastPlacementMatches(e.params) {
 		e.fast = newFastCallback(fn, val)
 	}
 
@@ -233,9 +233,9 @@ var callbackWrap_call = callbackWrap
 // This function uses reflection to dynamically convert the register values into
 // properly-typed Go values, which adds some overhead but provides type safety.
 func callbackWrap(a *callbackArgs) {
-	// The entry was published by NewCallback before the trampoline address
-	// was handed out; an atomic load (a plain MOV on amd64) replaces the
-	// global mutex every invocation used to take.
+	// NewCallback published the entry before handing out the trampoline
+	// address, so an atomic load (a plain MOV on amd64) is enough;
+	// invocations take no lock.
 	e := callbacks.entries[a.index].Load()
 	if e.fast != nil {
 		e.fast(a)
@@ -256,14 +256,14 @@ func callbackWrap(a *callbackArgs) {
 	// retain in, so a fixed array keeps it off the heap for common arities.
 	var argsBuf [8]reflect.Value
 	var args []reflect.Value
-	if len(e.args) <= len(argsBuf) {
-		args = argsBuf[:len(e.args)]
+	if len(e.params) <= len(argsBuf) {
+		args = argsBuf[:len(e.params)]
 	} else {
-		args = make([]reflect.Value, len(e.args))
+		args = make([]reflect.Value, len(e.params))
 	}
 
-	for i := range e.args {
-		ca := &e.args[i]
+	for i := range e.params {
+		ca := &e.params[i]
 		argType := ca.typ
 		p := ca.p
 		// slot is the scalar argument's register or stack word. A float
@@ -377,15 +377,15 @@ const (
 // argument i in frame word fastInt0+i, within fastFrame. The fast-path
 // signatures all are; checking it against the allocator's answer keeps the
 // two from drifting apart.
-func fastPlacementMatches(args []callbackArg) bool {
+func fastPlacementMatches(params []callbackParam) bool {
 	var ints, floats int
-	for i := range args {
-		p := &args[i].p
+	for i := range params {
+		p := &params[i].p
 		got, want := p.idx[0], 0
 		if p.onStack {
 			got = p.first
 		}
-		switch args[i].kind {
+		switch params[i].kind {
 		case reflect.Struct:
 			return false
 		case reflect.Float32, reflect.Float64:
