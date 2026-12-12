@@ -37,3 +37,8 @@
 # Windows arm64: a variadic function takes its doubles in X registers
 # (e7bb347).
 1 17 struct s114 f17(uint8_t *out, uint16_t a0, ... struct s117 a1 double a2 int64_t a3 void * a4)
+
+# Windows arm64: a variadic aligned(16) struct in odd X registers, and one
+# that starts in X7 and ends on the stack (ffa3f9a).
+1 85 void * f85(uint8_t *out, ... int64_t a0 uint64_t a1 struct s438 a2 void * a3 struct s439 a4 struct s440 a5)
+1 252 struct s1246 f252(uint8_t *out, double a0, struct s1250 a1, ... double a2 struct s1251 a3 int64_t a4 struct s1252 a5 struct s1253 a6)
