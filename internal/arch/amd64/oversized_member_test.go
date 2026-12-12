@@ -53,10 +53,26 @@ func TestClassifyEightbyte_ArrayMemberByRange(t *testing.T) {
 	if !classifyEightbyte(mixed, 0, 8) || classifyEightbyte(mixed, 8, 16) {
 		t.Errorf("{double; uint8_t[4]}: want SSE, INTEGER")
 	}
-	// {float f[3]; float g;} with f's last element in the second eightbyte.
+	// {float f[3]; int32_t g;} with f's last element in the second eightbyte.
 	f3 := &types.TypeDescriptor{Size: 16, Alignment: 4, Kind: types.StructType,
 		Members: []*types.TypeDescriptor{{Size: 12, Alignment: 4, Kind: types.FloatType}, types.SInt32TypeDescriptor}}
 	if !classifyEightbyte(f3, 0, 8) || classifyEightbyte(f3, 8, 16) {
 		t.Errorf("{float[3]; int32_t}: want SSE, INTEGER")
+	}
+}
+
+// A packed {uint8_t; float v[2];}: the array starts at offset 1, so every
+// element is misaligned and the struct goes in memory.
+func TestUnalignedArrayMemberGoesInMemory(t *testing.T) {
+	st := &types.TypeDescriptor{Size: 9, Alignment: 1, Kind: types.StructType,
+		Members: []*types.TypeDescriptor{types.UInt8TypeDescriptor, {Size: 8, Alignment: 1, Kind: types.FloatType}}}
+	if !sysvHasUnalignedMember(st) {
+		t.Error("sysvHasUnalignedMember = false, want true")
+	}
+	if _, _, memory := sysvClasses(st); !memory {
+		t.Error("sysvClasses: memory = false, want true")
+	}
+	if got := classifyReturnAMD64(st, types.UnixCallingConvention); got != types.ReturnViaPointer {
+		t.Errorf("classifyReturnAMD64 = %d, want ReturnViaPointer", got)
 	}
 }

@@ -303,8 +303,9 @@ func scalarAlign(k types.TypeKind) uintptr {
 	return 1
 }
 
-// memberAlign is where walkScalarMembers places member m: its Alignment, or
-// its natural alignment when Alignment is 0 ("not given").
+// memberAlign is the alignment sysvStruct.walk and packAlign place member m
+// at: its Alignment, or its natural alignment when Alignment is 0 ("not
+// given").
 func memberAlign(m *types.TypeDescriptor) uintptr {
 	if m.Alignment > 0 {
 		return m.Alignment
