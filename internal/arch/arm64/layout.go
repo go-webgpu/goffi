@@ -48,9 +48,10 @@ import (
 //   - A Windows variadic function uses no V registers, for its fixed
 //     arguments too. The arguments are laid out in 8-byte slots as if on
 //     one stack whose first 64 bytes are X0-X7: floats, doubles and HFAs
-//     like integers and other composites, nothing aligned past 8 (clang's
-//     va_arg reads them so), and a composite may start in X7 and end on
-//     the stack.
+//     like integers and other composites. A composite aligned to more than
+//     8 bytes starts at a 16-byte boundary, as MSVC's va_arg reads it
+//     (clang's __builtin_va_arg does not align it), and a composite may
+//     start in X7 and end on the stack.
 
 // maxStackBytes is the stack area the call trampoline copies for a C call:
 // maxStackArgs 8-byte words.
@@ -174,7 +175,7 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 
 	size, align := ensureStructLayout(t)
 	if p.windows && p.cif.FixedArgCount > 0 {
-		return p.nextWindowsVariadic(i, t, size)
+		return p.nextWindowsVariadic(i, t, size, align)
 	}
 
 	switch t.Kind {
@@ -255,8 +256,9 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 
 // nextWindowsVariadic places argument i of a Windows variadic call: in
 // 8-byte slots of one area whose first 64 bytes are X0-X7 and the rest the
-// stack. A composite larger than 16 bytes is a pointer to a copy.
-func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size uintptr) (argLoc, error) {
+// stack. A composite larger than 16 bytes is a pointer to a copy; a smaller
+// one aligned to more than 8 bytes starts at a 16-byte boundary.
+func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size, align uintptr) (argLoc, error) {
 	const regBytes = 8 * 8
 	var loc argLoc
 	switch t.Kind {
@@ -275,13 +277,21 @@ func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size uin
 	}
 	slot := alignOffset(loc.size, 8)
 	off := uintptr(p.ngrn) * 8 // the area is contiguous: the stack starts once ngrn is 8
+	slotAlign := uintptr(8)
+	if t.Kind == types.StructType && !loc.byRef && align > 8 {
+		slotAlign = 16
+		if off < regBytes {
+			off = alignOffset(off, 16)
+			p.ngrn = int(off / 8)
+		}
+	}
 	switch {
 	case off+slot <= regBytes:
 		loc.kind, loc.reg, loc.nregs = locGPR, p.ngrn, int(slot/8)
 		loc.widen = false
 		p.ngrn += loc.nregs
 	case off >= regBytes:
-		loc.kind, loc.offset = locStack, p.stack.Alloc(8, loc.size)
+		loc.kind, loc.offset = locStack, p.stack.Alloc(slotAlign, loc.size)
 	default:
 		loc.kind, loc.reg, loc.nregs = locSplit, p.ngrn, int((regBytes-off)/8)
 		loc.offset = p.stack.Alloc(8, slot-(regBytes-off))
