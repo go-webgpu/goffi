@@ -372,4 +372,13 @@ func TestHFA_PaddingIsNotHFA(t *testing.T) {
 	if c := classifyArgumentARM64(cases[0].st, types.UnixCallingConvention); c.GPRCount != 2 || c.FPRCount != 0 {
 		t.Errorf("aligned(16) {double}: classifyArgumentARM64 = %+v, want 2 GPRs", c)
 	}
+	locs, _ := mustLayout(t, "linux", 0, cases[0].st, types.SInt64TypeDescriptor)
+	wantReg(t, locs[0], locGPR, 0, 2)
+	wantReg(t, locs[1], locGPR, 2, 1)
+	// Returned in X0 and X1, not V0.
+	for _, c := range cases[:2] {
+		if got := classifyReturnARM64(c.st, types.UnixCallingConvention); got != types.ReturnInt64 {
+			t.Errorf("%s: classifyReturnARM64 = %d, want ReturnInt64", c.name, got)
+		}
+	}
 }
