@@ -84,6 +84,18 @@ func TestPrepare_VoidOnlyAsResult(t *testing.T) {
 	if err := PrepareCallInterface(&cif, types.DefaultCall, voidStruct, nil); err == nil {
 		t.Error("result struct with a void member: accepted")
 	}
+	// A struct filled in by hand, and a void member one struct down.
+	handFilled := &types.TypeDescriptor{Kind: types.StructType, Size: 8, Alignment: 4,
+		Members: []*types.TypeDescriptor{types.SInt32TypeDescriptor, types.VoidTypeDescriptor}}
+	nested := &types.TypeDescriptor{Kind: types.StructType, Members: []*types.TypeDescriptor{
+		types.SInt32TypeDescriptor,
+		{Kind: types.StructType, Members: []*types.TypeDescriptor{types.VoidTypeDescriptor}}}}
+	for name, st := range map[string]*types.TypeDescriptor{"hand-filled": handFilled, "nested": nested} {
+		if err := PrepareCallInterface(&cif, types.DefaultCall, types.VoidTypeDescriptor,
+			[]*types.TypeDescriptor{st}); err == nil {
+			t.Errorf("%s struct with a void member: accepted", name)
+		}
+	}
 	if err := PrepareCallInterface(&cif, types.DefaultCall,
 		&types.TypeDescriptor{Kind: types.VoidType}, nil); err == nil {
 		t.Error("void result of size 0: accepted")
