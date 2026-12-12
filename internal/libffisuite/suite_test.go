@@ -89,9 +89,19 @@ func (c tcase) name() string {
 // bhaibleCases is how many cases each bhaible file has (bhaible.exp).
 var bhaibleCases = map[string]int{"test-call.c": 81, "test-callback.c": 80}
 
+// The status of a test.
+const (
+	statusPass        = "pass"
+	statusFail        = "fail"
+	statusDiffers     = "differs"     // fails, as listed in differs: goffi differs from libffi by design
+	statusUnsupported = "unsupported" // uses something goffi doesn't support
+	statusSkip        = "skip"
+	statusNoCompile   = "nocompile" // doesn't compile against the shim
+)
+
 type result struct {
 	name   string
-	status string // pass, fail, unsupported, skip, nocompile
+	status string // one of the status constants
 	detail string
 }
 
@@ -129,6 +139,9 @@ func TestLibffiSuite(t *testing.T) {
 				kept = append(kept, tc)
 			}
 		}
+		if len(kept) == 0 {
+			t.Fatalf("GOFFI_LIBFFI_ONLY=%q matches no test", only)
+		}
 		tests = kept
 	}
 
@@ -143,7 +156,7 @@ func TestLibffiSuite(t *testing.T) {
 	var run []tcase
 	for _, tc := range tests {
 		if why, ok := skipReason(tc.name()); ok {
-			results = append(results, result{tc.name(), "skip", why})
+			results = append(results, result{tc.name(), statusSkip, why})
 			continue
 		}
 		run = append(run, tc)
@@ -156,7 +169,7 @@ func TestLibffiSuite(t *testing.T) {
 	sem := make(chan struct{}, runtime.NumCPU())
 	for i, tc := range run {
 		if msg, bad := nocompile[i]; bad {
-			results = append(results, result{tc.name(), "nocompile", msg})
+			results = append(results, result{tc.name(), statusNoCompile, msg})
 			continue
 		}
 		wg.Add(1)
@@ -177,25 +190,25 @@ func TestLibffiSuite(t *testing.T) {
 	for _, r := range results {
 		if why, ok := differs[r.name]; ok {
 			switch r.status {
-			case "pass":
+			case statusPass:
 				t.Errorf("%s passes now: remove it from differs (%s)", r.name, why)
-			case "fail", "unsupported":
-				r.status = "differs"
+			case statusFail, statusUnsupported:
+				r.status = statusDiffers
 				t.Logf("differs %s: %s", r.name, why)
 			}
 		}
 		count[r.status]++
 		switch r.status {
-		case "fail":
+		case statusFail:
 			t.Errorf("%s: %s", r.name, r.detail)
-		case "nocompile":
+		case statusNoCompile:
 			t.Errorf("%s doesn't compile against the shim: %s", r.name, r.detail)
-		case "unsupported":
+		case statusUnsupported:
 			t.Logf("unsupported %s: %s", r.name, r.detail)
 		}
 	}
 	t.Logf("libffi suite: %d tests: %d pass, %d fail, %d differ from libffi by design, %d unsupported by goffi, %d skipped, %d don't compile",
-		len(results), count["pass"], count["fail"], count["differs"], count["unsupported"], count["skip"], count["nocompile"])
+		len(results), count[statusPass], count[statusFail], count[statusDiffers], count[statusUnsupported], count[statusSkip], count[statusNoCompile])
 }
 
 func skipReason(name string) (string, bool) {
@@ -372,10 +385,8 @@ func mustWrite(t *testing.T, path string, b []byte) {
 
 func firstError(out string) string {
 	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, "error") {
-			if i := strings.Index(l, "error"); i >= 0 {
-				return strings.TrimSpace(l[i:])
-			}
+		if i := strings.Index(l, "error"); i >= 0 {
+			return strings.TrimSpace(l[i:])
 		}
 	}
 	return strings.TrimSpace(out)
@@ -402,9 +413,9 @@ func runOne(bin, path string, tc tcase, i int) result {
 			if i := strings.Index(out, "Check failed"); i >= 0 {
 				check = strings.Join(strings.Fields(out[i:min(len(out), i+200)]), " ")
 			}
-			return result{name, "unsupported", unsupported[1] + "; then " + check}
+			return result{name, statusUnsupported, unsupported[1] + "; then " + check}
 		}
-		return result{name, "fail", detail}
+		return result{name, statusFail, detail}
 	}
 	tail := func() string {
 		// The test's own output, then the first lines of stderr: after a
@@ -428,16 +439,16 @@ func runOne(bin, path string, tc tcase, i int) result {
 	// A bhaible case compares the direct call with the one through goffi
 	// itself, and aborts if they differ.
 	if tc.dgtest > 0 {
-		return result{name, "pass", ""}
+		return result{name, statusPass, ""}
 	}
 	re, err := expected(path)
 	if err != nil {
-		return result{name, "fail", "reading dg-output: " + err.Error()}
+		return result{name, statusFail, "reading dg-output: " + err.Error()}
 	}
 	if re != nil && !re.MatchString(out) {
 		return fail(fmt.Sprintf("output doesn't match %q:\n%s", re.String(), tail()))
 	}
-	return result{name, "pass", ""}
+	return result{name, statusPass, ""}
 }
 
 var dgOutput = regexp.MustCompile(`dg-output\s+"((?:[^"\\]|\\.)*)"`)
@@ -459,6 +470,9 @@ func expected(path string) (*regexp.Regexp, error) {
 	return regexp.Compile("(?s)" + pat.String())
 }
 
+// tclUnescape replaces the backslash escapes of a Tcl double-quoted string:
+// \n, \t and \r, and a backslash before any other character stands for
+// that character.
 func tclUnescape(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {

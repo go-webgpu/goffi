@@ -35,7 +35,7 @@ It needs cgo and libffi (`libffi-dev`), builds only with `-tags goffi_libffi`, a
 
 cgo and libffi are test tools here, not dependencies of goffi:
 
-- **Kept out of the library:** cgo lives only in the test-only package `internal/libffitest`, behind a build tag. It is never compiled into goffi or into a program that imports goffi, and goffi's own packages stay cgo-free.
+- **Kept out of the library:** cgo lives only in the test-only packages `internal/libffitest` and `internal/libffisuite` (with its shim), each behind a build tag. It is never compiled into goffi or into a program that imports goffi, and goffi's own packages stay cgo-free.
 - **Same call path:** goffi already supports `CGO_ENABLED=1`, and a call takes the same path either way. Only the runtime's thread setup differs (`runtime/cgo` instead of goffi's `internal/fakecgo`), and the regular suite runs with cgo off and on.
 - **An independent reference:** libffi is a separate implementation of the same ABIs, used by CPython's ctypes among others. When goffi and libffi agree, that is evidence both are right; when they disagree, the C compiler decides.
 
