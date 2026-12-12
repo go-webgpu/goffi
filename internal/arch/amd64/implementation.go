@@ -97,6 +97,8 @@ func (i *Implementation) handleReturn(
 		//                  ReturnStRaxXmm0  → {INTEGER, SSE}     — RAX  : XMM0
 		//                  ReturnStXmm0Rax  → {SSE, INTEGER}     — XMM0 : RAX
 		//                  ReturnStXmm0Xmm1 → {SSE, SSE}         — XMM0 : XMM1  (e.g. NSPoint)
+		//                Or one eightbyte (ReturnInXMM64, ReturnInt64) when the second is
+		//                all padding, as in an aligned(16) struct of one double.
 		//   > 16 bytes : returned via hidden sret pointer (handled above before the switch)
 		size := cif.ReturnType.Size
 		if size <= 8 || cif.Flags == types.ReturnInXMM64 || cif.Flags == types.ReturnInt64 {
