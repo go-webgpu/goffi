@@ -523,3 +523,12 @@ void cl_call_aligned(struct al32 (*f)(int64_t, int64_t, int64_t, int64_t, int64_
 int64_t cl_call_narrow(int8_t (*f)(int8_t, uint16_t), uint8_t (*g)(void)) {
     return (int64_t)f(-3, 60000) * 1000 + g();
 }
+
+// #143: a packed struct with a misaligned int has class MEMORY, so C passes
+// it on the stack and returns it through a buffer; a closure described by
+// its descriptor reads it from there.
+struct __attribute__((packed)) pk_ci { char c; int32_t i; };
+void cl_call_packed_misaligned(struct pk_ci (*f)(int64_t, struct pk_ci, int64_t), struct pk_ci *out) {
+    struct pk_ci p = {'q', -123456};
+    *out = f(11, p, 22);
+}

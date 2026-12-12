@@ -25,6 +25,13 @@ one only known at run time), `ffi.NewClosure` takes a prepared
 does. It is implemented on Unix amd64 and returns `ErrClosureUnsupported`
 elsewhere.
 
+A packed C struct with a misaligned member, such as
+`struct __attribute__((packed)) { char c; int32_t i; }`, needs `NewClosure`.
+C passes it on the stack (class MEMORY), but its Go counterpart, such as
+`struct{ b [5]byte }`, looks like an ordinary 5-byte struct, so `NewCallback`
+reads it from registers and gets the wrong bytes (#143). `NewClosure` places
+it from its descriptor, as calls do once #130 is in.
+
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
 uintptr-sized result; that is the whole contract the platform offers without
