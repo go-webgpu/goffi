@@ -60,6 +60,8 @@ Results on Linux amd64, the same on this branch and on `main`:
 | Unsupported by goffi | 85: 71 closures returning a struct, 13 `long double`, 1 closure taking an over-aligned struct |
 | Skipped | 39: other architectures, libffi's raw and call-plan APIs, its closure allocator, vector types |
 
+The first difference in `err_bad_size` depends on the ABI. Linux arm64 passes the 1 GiB struct indirectly, so the argument check fails first. On Linux amd64 the argument exceeds the stack limit and the result check fails first. The runner requires the earlier wrapping layout to have been rejected in both cases.
+
 The 388 cases are 227 test files plus bhaible's two files, which run one case at a time (161 cases), as libffi runs them. The suite found no goffi bug: those were in packed, array and padding layouts, which libffi's tests don't cover. Breaking goffi's two-register `double` struct return on purpose made 9 of its tests fail. With struct results for Unix amd64 callbacks (#155), the 71 closure tests that return a struct pass too: 332 pass and none fail.
 
 It needs cgo and a C compiler (not libffi), runs on Linux amd64 and arm64, and builds only with `-tags goffi_libffisuite`. Everything runs in one program built with the internal linker (#72), each test in its own process.

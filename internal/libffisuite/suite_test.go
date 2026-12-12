@@ -56,11 +56,7 @@ func descriptorChecks() map[string]descriptorCheck {
 		nested = &types.TypeDescriptor{Kind: types.StructType, Members: []*types.TypeDescriptor{nested}}
 	}
 	return map[string]descriptorCheck{
-		"err_bad_size": {
-			true,
-			"ffi_prep_cif (&cif, FFI_DEFAULT_ABI, 0, &huge, NULL) == FFI_BAD_TYPEDEF",
-			"libffi refuses a 1 GiB struct result; goffi takes sizes up to 1 GiB",
-		},
+		"err_bad_size": sizeCheck(runtime.GOARCH),
 		"err_bad_typedef": {
 			ffi.PrepareCallInterface(&types.CallInterface{}, types.DefaultCall, void, nil) == nil,
 			"ffi_prep_cif(&cif, FFI_DEFAULT_ABI, 0, &badType, arg_types) == FFI_BAD_TYPEDEF",
@@ -74,12 +70,57 @@ func descriptorChecks() map[string]descriptorCheck {
 	}
 }
 
+// err_bad_size first checks a wrapping layout. It then passes the same
+// 1 GiB struct as an argument and as a result. AAPCS64 passes it indirectly,
+// so goffi accepts the argument. On amd64 the argument exceeds the stack
+// limit and the first difference is the result.
+func sizeCheck(arch string) descriptorCheck {
+	if arch == "arm64" {
+		return descriptorCheck{
+			true,
+			"ffi_prep_cif (&cif, FFI_DEFAULT_ABI, 1, &ffi_type_void, args) == FFI_BAD_TYPEDEF",
+			"goffi passes a 1 GiB struct argument indirectly on arm64",
+		}
+	}
+	return descriptorCheck{
+		true,
+		"ffi_prep_cif (&cif, FFI_DEFAULT_ABI, 0, &huge, NULL) == FFI_BAD_TYPEDEF",
+		"goffi accepts a 1 GiB struct result on amd64",
+	}
+}
+
 // An earlier refusal can mark an unrelated failure as unsupported. Only
 // accept the exact failed CHECK from the vendored test.
 func (d descriptorCheck) matches(r result) bool {
+	// The wrapping layout and the 1 GiB argument use identical CHECK text.
+	// Require evidence that the shim already rejected the wrapping layout.
+	if r.name == "err_bad_size" && r.status != statusUnsupported {
+		return false
+	}
 	_, detail, ok := strings.Cut(r.detail, "Check failed:")
 	line, _, _ := strings.Cut(strings.TrimSpace(detail), "\n")
 	return ok && d.differs && (r.status == statusFail || r.status == statusUnsupported) && line == d.assertion
+}
+
+func TestSizeCheck(t *testing.T) {
+	const prefix = "goffi rejects the signature: type validation failed for argTypes[0] (kind=12): struct member: size exceeds 1 GiB; then Check failed: "
+	const arg = "ffi_prep_cif (&cif, FFI_DEFAULT_ABI, 1, &ffi_type_void, args) == FFI_BAD_TYPEDEF"
+	const ret = "ffi_prep_cif (&cif, FFI_DEFAULT_ABI, 0, &huge, NULL) == FFI_BAD_TYPEDEF"
+	for _, tc := range []struct{ arch, want, other string }{
+		{"arm64", arg, ret},
+		{"amd64", ret, arg},
+	} {
+		d := sizeCheck(tc.arch)
+		if !d.matches(result{"err_bad_size", statusUnsupported, prefix + tc.want}) {
+			t.Errorf("%s missed expected difference", tc.arch)
+		}
+		if d.matches(result{"err_bad_size", statusUnsupported, prefix + tc.other}) {
+			t.Errorf("%s accepted the other ABI's assertion", tc.arch)
+		}
+		if d.matches(result{"err_bad_size", statusFail, "Check failed: " + arg}) {
+			t.Errorf("%s masked failure to reject the wrapping layout", tc.arch)
+		}
+	}
 }
 
 func TestDescriptorCheck(t *testing.T) {
