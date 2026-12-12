@@ -127,6 +127,9 @@ func abiRun(t *testing.T, compilers []string, seed uint64, n int, only []int) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Unload it before the temporary directory is removed: Windows
+			// cannot delete a loaded DLL.
+			t.Cleanup(func() { _ = FreeLibrary(lib) })
 			abiCheckLayouts(t, lib, g.structs)
 			abiCheckCalls(t, cc, so, seed, n, cases)
 		})
@@ -427,7 +430,7 @@ func abiCheckCalls(t *testing.T, cc, so string, seed uint64, n int, cases []genC
 	t.Log(b.String())
 
 	// GOFFI_ABI_REPORT=<file> appends the same table in Markdown, for
-	// docs/ABI_COMPLIANCE.md.
+	// docs/ABI_CONFORMANCE.md.
 	if path := os.Getenv("GOFFI_ABI_REPORT"); path != "" {
 		v, _ := exec.Command(cc, "--version").Output()
 		var m strings.Builder
@@ -731,7 +734,11 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 		[]*types.TypeDescriptor{types.PointerTypeDescriptor, types.PointerTypeDescriptor}); err != nil {
 		return "", err
 	}
-	out := bytes.Repeat([]byte{0xEE}, 64)
+	outLen := 64
+	if c.ret != nil {
+		outLen = max(outLen, int(c.ret.size)+16)
+	}
+	out := bytes.Repeat([]byte{0xEE}, outLen)
 	op := unsafe.Pointer(&out[0])
 	if _, err := CallFunction(&cif, fn, nil, []unsafe.Pointer{unsafe.Pointer(&ptr), unsafe.Pointer(&op)}); err != nil {
 		return "", fmt.Errorf("call: %w", err)
@@ -750,9 +757,13 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 		}
 	}
 	if c.ret != nil {
+		// Padding is the C caller's to copy or not, as for arguments.
 		want := abiPattern(c.ret, c.retSeed())
-		if !bytes.Equal(out[:c.ret.size], want) {
-			errs = append(errs, fmt.Sprintf("callback result (%s): C got %x, want %x", c.ret.cName(), out[:c.ret.size], want))
+		for _, l := range leavesOf(c.ret) {
+			if !bytes.Equal(out[l.off:l.off+l.size], want[l.off:l.off+l.size]) {
+				errs = append(errs, fmt.Sprintf("callback result (%s): C got %x, want %x", c.ret.cName(), out[:c.ret.size], want))
+				break
+			}
 		}
 	}
 	return strings.Join(errs, "; "), nil
