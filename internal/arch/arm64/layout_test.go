@@ -190,6 +190,146 @@ func TestLayoutAppleVariadicUsesEightByteSlots(t *testing.T) {
 	wantReg(t, locs[2], locFPR, 0, 1)
 }
 
+// alignedChar is struct __attribute__((aligned(16))) { char c; }: the
+// attribute raises the struct's alignment, not its natural alignment.
+func alignedChar() *types.TypeDescriptor {
+	return &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16,
+		Members: []*types.TypeDescriptor{types.SInt8TypeDescriptor}}
+}
+
+// The expected locations below are where clang 22 (aarch64-linux-gnu,
+// aarch64-pc-windows-msvc, arm64-apple-macos) reads the arguments.
+func TestLayoutAlignedCompositeInRegisters(t *testing.T) {
+	// struct { struct aligned16 a; }: a member aligned to 16 makes the
+	// natural alignment 16.
+	nested := structTD(alignedChar())
+	five := repeatTD(types.SInt64TypeDescriptor, 5)
+
+	for _, tc := range []struct {
+		goos     string
+		s        *types.TypeDescriptor
+		reg      int
+		lastInX7 bool
+		desc     string
+	}{
+		{"linux", alignedChar(), 5, true, "aligned(16) struct: natural alignment 1, no even register"},
+		{"linux", nested, 6, false, "member aligned to 16: even register"},
+		{"windows", alignedChar(), 6, false, "Windows counts the struct's own alignment"},
+		{"windows", nested, 6, false, "member aligned to 16"},
+		{"darwin", alignedChar(), 5, true, "Apple never skips an odd register"},
+		{"darwin", nested, 5, true, "Apple never skips an odd register"},
+	} {
+		args := append(append([]*types.TypeDescriptor{}, five...), tc.s, types.SInt64TypeDescriptor)
+		locs, _ := mustLayout(t, tc.goos, 0, args...)
+		t.Run(tc.goos+"/"+tc.desc, func(t *testing.T) {
+			wantReg(t, locs[5], locGPR, tc.reg, 2)
+			if tc.lastInX7 {
+				wantReg(t, locs[6], locGPR, 7, 1)
+			} else {
+				wantStack(t, locs[6], 0, 8, true)
+			}
+		})
+	}
+}
+
+func TestLayoutAlignedCompositeOnStack(t *testing.T) {
+	eight := repeatTD(types.SInt64TypeDescriptor, 8)
+	for _, tc := range []struct {
+		goos           string
+		s              *types.TypeDescriptor
+		structAt, next uintptr
+	}{
+		{"linux", alignedChar(), 8, 24},
+		{"linux", structTD(alignedChar()), 16, 32},
+		{"windows", alignedChar(), 16, 32},
+		{"darwin", alignedChar(), 16, 32},
+		{"darwin", structTD(alignedChar()), 16, 32},
+	} {
+		args := append(append([]*types.TypeDescriptor{}, eight...), types.SInt8TypeDescriptor, tc.s, types.SInt64TypeDescriptor)
+		locs, _ := mustLayout(t, tc.goos, 0, args...)
+		if locs[9].kind != locStack || locs[9].offset != tc.structAt || locs[10].offset != tc.next {
+			t.Errorf("%s: struct at %+v, next at %+v; want offsets %d and %d", tc.goos, locs[9], locs[10], tc.structAt, tc.next)
+		}
+	}
+}
+
+func TestLayoutSmallCompositeOnStackTakesWholeWords(t *testing.T) {
+	// struct __attribute__((packed)) { short a, b; }, then a uint8 and an
+	// int64: Apple too gives the struct a whole 8-byte word.
+	packed2 := &types.TypeDescriptor{Kind: types.SInt16Type, Size: 2, Alignment: 1}
+	p4 := &types.TypeDescriptor{Kind: types.StructType, Size: 4, Alignment: 1,
+		Members: []*types.TypeDescriptor{packed2, packed2}}
+	args := append(repeatTD(types.SInt64TypeDescriptor, 8), p4, types.UInt8TypeDescriptor, types.SInt64TypeDescriptor)
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		locs, _ := mustLayout(t, goos, 0, args...)
+		if locs[8].offset != 0 || locs[8].size != 4 || locs[9].offset != 8 || locs[10].offset != 16 {
+			t.Errorf("%s: %+v %+v %+v, want offsets 0, 8, 16", goos, locs[8], locs[9], locs[10])
+		}
+	}
+}
+
+func TestLayoutAlignedHFAOnStack(t *testing.T) {
+	// struct __attribute__((aligned(16))) { float f[4]; } after the X and V
+	// registers are used up and one byte is on the stack.
+	h16 := &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16,
+		Members: []*types.TypeDescriptor{{Kind: types.FloatType, Size: 16}}}
+	args := append(append(repeatTD(types.SInt64TypeDescriptor, 8), types.SInt8TypeDescriptor),
+		append(repeatTD(types.DoubleTypeDescriptor, 8), h16, types.SInt64TypeDescriptor)...)
+	for _, tc := range []struct {
+		goos      string
+		hfa, next uintptr
+	}{{"linux", 8, 24}, {"windows", 8, 24}, {"darwin", 4, 24}} {
+		locs, _ := mustLayout(t, tc.goos, 0, args...)
+		if locs[17].kind != locStack || locs[17].offset != tc.hfa || locs[18].offset != tc.next {
+			t.Errorf("%s: HFA at %+v, next at %+v; want offsets %d and %d", tc.goos, locs[17], locs[18], tc.hfa, tc.next)
+		}
+	}
+}
+
+func TestLayoutWindowsVariadicUsesNoVRegisters(t *testing.T) {
+	// v(int, double, struct aligned16, int64): x0, x1, x2-x3, x4.
+	locs, _ := mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, types.DoubleTypeDescriptor,
+		alignedChar(), types.SInt64TypeDescriptor)
+	wantReg(t, locs[1], locGPR, 1, 1)
+	wantReg(t, locs[2], locGPR, 2, 2)
+	wantReg(t, locs[3], locGPR, 4, 1)
+
+	// An HFA is a plain composite: v(int, struct { float x, y; }, double).
+	hf2 := structTD(types.FloatTypeDescriptor, types.FloatTypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, hf2, types.DoubleTypeDescriptor)
+	wantReg(t, locs[1], locGPR, 1, 1)
+	wantReg(t, locs[2], locGPR, 2, 1)
+
+	// The fixed arguments too: vf(float, ...).
+	locs, _ = mustLayout(t, "windows", 1, types.FloatTypeDescriptor, types.SInt64TypeDescriptor)
+	wantReg(t, locs[0], locGPR, 0, 1)
+	wantReg(t, locs[1], locGPR, 1, 1)
+
+	// A struct aligned to 16 starts at an even register: v(int, struct
+	// aligned16, int64) in X0, X2-X3 and X4, where clang puts them and
+	// MSVC's va_arg reads them. After eight int64 it starts at [sp+16].
+	locs, _ = mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, alignedChar(), types.SInt64TypeDescriptor)
+	wantReg(t, locs[1], locGPR, 2, 2)
+	wantReg(t, locs[2], locGPR, 4, 1)
+	args := append(repeatTD(types.SInt64TypeDescriptor, 9), alignedChar(), types.SInt64TypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, args...)
+	wantStack(t, locs[9], 16, 16, false)
+	wantStack(t, locs[10], 32, 8, true)
+
+	// A composite may start in X7 and end on the stack.
+	pair := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
+	args = append(repeatTD(types.SInt64TypeDescriptor, 7), pair, types.SInt64TypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, args...)
+	if l := locs[7]; l.kind != locSplit || l.reg != 7 || l.nregs != 1 || l.offset != 0 || l.size != 16 {
+		t.Errorf("16-byte struct after seven int64 = %+v, want X7 and 8 bytes at [sp]", l)
+	}
+	wantStack(t, locs[8], 8, 8, true)
+
+	// Without "...", Windows uses V registers.
+	locs, _ = mustLayout(t, "windows", 0, types.SInt32TypeDescriptor, types.DoubleTypeDescriptor)
+	wantReg(t, locs[1], locFPR, 0, 1)
+}
+
 func TestLayoutStackOverflowIsReported(t *testing.T) {
 	// Sixteen doubles: eight in V registers, eight 8-byte words on the stack,
 	// one more than the call path copies.
