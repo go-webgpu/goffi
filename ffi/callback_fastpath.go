@@ -35,11 +35,11 @@ import (
 // 8 float arguments of 8-byte stack slots; on amd64 NewCallback also checks
 // it against the placement the reflect path would use (fastPlacementMatches).
 
-// callbackFast invokes a callback of a fast-path signature: it decodes the
+// fastPathFunc invokes a callback of a fast-path signature: it decodes the
 // arguments from a.args, calls the function and stores its result in
 // a.result (left alone for a function with no result, as the reflect path
 // leaves it).
-type callbackFast func(a *callbackArgs)
+type fastPathFunc func(a *callbackArgs)
 
 // fastInt0 is the frame word of the first integer argument; the eight float
 // registers come first on both architectures.
@@ -68,7 +68,7 @@ func fastBool(b bool) uintptr {
 // is converted to its unnamed underlying type first, which is what the type
 // switch matches; named argument or result types stay on the reflect path.
 // So does a nil func value: calling it must panic as reflect.Value.Call does.
-func newFastCallback(fn any, val reflect.Value) callbackFast {
+func newFastCallback(fn any, val reflect.Value) fastPathFunc {
 	if val.IsNil() {
 		return nil
 	}
@@ -83,14 +83,17 @@ func newFastCallback(fn any, val reflect.Value) callbackFast {
 		}
 		fn = val.Convert(reflect.FuncOf(in, out, typ.IsVariadic())).Interface()
 	}
-	return fastCallback(fn)
+	return fastPathFor(fn)
 }
 
-// fastCallback is the type switch over the fast-path signatures. Integer
+// fastPathFor returns the fast path for fn's signature, or nil if it has none:
+// a type switch over the fast-path signatures. Integer
 // arguments narrower than a register are its low bytes (the upper bits are
 // unspecified), a float32 the low 32 bits of its register; an int32 result is
 // sign-extended, a float32 result zero-extended, exactly as callbackWrap does.
-func fastCallback(fn any) callbackFast {
+func fastPathFor(fn any) fastPathFunc {
+	// r is the fastFrame: float argument j is r[j], integer argument i is
+	// r[fastInt0+i] (r[8] is the first).
 	switch f := fn.(type) {
 	case func():
 		return func(_ *callbackArgs) { f() }

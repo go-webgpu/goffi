@@ -25,7 +25,7 @@ const maxCallbacks = 2000
 var callbacks struct {
 	mu    sync.Mutex
 	funcs [maxCallbacks]reflect.Value
-	fast  [maxCallbacks]callbackFast // direct call for a fast-path signature, else nil
+	fast  [maxCallbacks]fastPathFunc // direct call for a fast-path signature, else nil
 	count int
 }
 

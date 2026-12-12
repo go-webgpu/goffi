@@ -37,7 +37,7 @@ var callbacks struct {
 // and takes no lock.
 type callbackEntry struct {
 	fn         reflect.Value
-	fast       callbackFast // direct call for a fast-path signature, else nil
+	fast       fastPathFunc // direct call for a fast-path signature, else nil
 	stackWords int          // stack words of the arguments
 	params     []callbackParam
 }
