@@ -550,3 +550,12 @@ int64_t cb_call_struct_spill(int64_t (*f)(int64_t, int64_t, int64_t, int64_t, in
 }
 void cb_ret_hfa_d4(struct hfa_d4 (*f)(double), double x, struct hfa_d4 *out) { *out = f(x); }
 void cb_ret_hfa_f3(struct hfa_f3 (*f)(float), float x, struct hfa_f3 *out) { *out = f(x); }
+
+// #143: a packed struct with a misaligned int has class MEMORY, so C passes
+// it on the stack and returns it through a buffer; a closure described by
+// its descriptor reads it from there.
+struct __attribute__((packed)) pk_ci { char c; int32_t i; };
+void cl_call_packed_misaligned(struct pk_ci (*f)(int64_t, struct pk_ci, int64_t), struct pk_ci *out) {
+    struct pk_ci p = {'q', -123456};
+    *out = f(11, p, 22);
+}
