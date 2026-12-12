@@ -5,15 +5,19 @@
 
 // The supported set, which this file's constraint negates, is
 // (amd64 || arm64) && (linux || darwin || freebsd || netbsd) && !(android && amd64),
-// plus windows. Keep it in step with ffi/platform_other.go,
-// ffi/platform_other_test.go, ffi/cname.go, ffi/init_amd64.go, ffi/init_arm64.go
-// and internal/syscall/errno_other.go when a platform is added.
+// plus windows. Keep it in step, when a platform is added, with the files
+// that test it: ffi/platform_other.go, ffi/platform_other_test.go,
+// ffi/cname.go, ffi/init_amd64.go, ffi/init_arm64.go, ffi/callback.go,
+// ffi/callback_amd64.s, ffi/fakecgo_unix.go, ffi/fakecgo_static.go and
+// internal/syscall/errno_{other,unix,static,android_cgo}.go.
 
 // Fallback for the platforms goffi has no call path for (386, arm, riscv64,
 // loong64, ppc64le, s390x, openbsd, illumos, android/amd64, ...).
 // The package compiles there, so a program or library that imports goffi
-// still builds for every target, and every entry point reports the platform
-// as unsupported at run time instead.
+// still builds for every target, and every entry point fails at run time
+// instead: the library functions with *UnsupportedPlatformError,
+// PrepareCallInterface and CallFunction with types.ErrUnsupportedArchitecture,
+// and NewCallback with a panic.
 
 package ffi
 
@@ -29,6 +33,7 @@ const (
 	RTLD_GLOBAL = 0
 )
 
+// unsupportedPlatform is the error for this platform.
 func unsupportedPlatform() error {
 	return &UnsupportedPlatformError{OS: runtime.GOOS, Arch: runtime.GOARCH}
 }
