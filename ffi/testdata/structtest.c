@@ -468,3 +468,33 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
 }
+
+// Calls past the 56 bytes of stack arguments arm64 used to copy. Each
+// argument is weighted by its position, so one at the wrong offset changes
+// the result.
+int64_t stack_i64x40(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10, int64_t a11, int64_t a12, int64_t a13, int64_t a14, int64_t a15, int64_t a16, int64_t a17, int64_t a18, int64_t a19, int64_t a20, int64_t a21, int64_t a22, int64_t a23, int64_t a24, int64_t a25, int64_t a26, int64_t a27, int64_t a28, int64_t a29, int64_t a30, int64_t a31, int64_t a32, int64_t a33, int64_t a34, int64_t a35, int64_t a36, int64_t a37, int64_t a38, int64_t a39) {
+    return 1*a0 + 2*a1 + 3*a2 + 4*a3 + 5*a4 + 6*a5 + 7*a6 + 8*a7 + 9*a8 + 10*a9 + 11*a10 + 12*a11 + 13*a12 + 14*a13 + 15*a14 + 16*a15 + 17*a16 + 18*a17 + 19*a18 + 20*a19 + 21*a20 + 22*a21 + 23*a22 + 24*a23 + 25*a24 + 26*a25 + 27*a26 + 28*a27 + 29*a28 + 30*a29 + 31*a30 + 32*a31 + 33*a32 + 34*a33 + 35*a34 + 36*a35 + 37*a36 + 38*a37 + 39*a38 + 40*a39;
+}
+
+// After the registers are full: narrow integers (packed by Apple), a float,
+// a 16-byte struct and doubles, 96 bytes of stack on standard AAPCS64.
+double stack_mix_past56(int64_t r0, int64_t r1, int64_t r2, int64_t r3,
+                        int64_t r4, int64_t r5, int64_t r6, int64_t r7,
+                        double d0, double d1, double d2, double d3,
+                        double d4, double d5, double d6, double d7,
+                        int8_t a, int16_t b, int32_t c, float f, double d,
+                        struct pair_i64 p, int8_t e, uint16_t g, double h, int64_t i) {
+    return (double)(r0 + 2*r1 + 3*r2 + 4*r3 + 5*r4 + 6*r5 + 7*r6 + 8*r7)
+         + d0 + 2*d1 + 3*d2 + 4*d3 + 5*d4 + 6*d5 + 7*d6 + 8*d7
+         + 9*a + 10*b + 11*c + 12*f + 13*d + 14*p.a + 15*p.b + 16*e + 17*g + 18*h + 19*i;
+}
+
+// n variadic int64 arguments, weighted by position.
+int64_t va_sum_i64(int32_t n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int64_t sum = 0;
+    for (int32_t i = 0; i < n; i++) sum += (int64_t)(i + 1) * va_arg(ap, int64_t);
+    va_end(ap);
+    return sum;
+}

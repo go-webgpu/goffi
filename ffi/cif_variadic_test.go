@@ -34,27 +34,31 @@ func TestPrepareCallInterface_ResetsFixedArgCount(t *testing.T) {
 	}
 }
 
-// On Apple arm64 every variadic argument goes on the stack, and the call path
-// copies 7 stack words. PrepareVariadicCallInterface checked the stack before
-// it set FixedArgCount, so with the non-variadic layout: 1 fixed and 8
-// variadic int64 (64 bytes of stack) were accepted, and every CallFunction
-// then failed. Elsewhere all 9 fit in registers and on the stack.
+// On Apple arm64 every variadic argument goes on the stack.
+// PrepareVariadicCallInterface checked the stack before it set
+// FixedArgCount, so with the non-variadic layout it accepted variadic calls
+// that did not fit, and every CallFunction then failed. With 1 fixed int64,
+// 8192 variadic int64 take the whole 64 KiB the call path copies; 8193 don't
+// fit there, while elsewhere 7 of them go in registers. Win64 has its own
+// 42-slot limit, so other platforms check 1 fixed and 8 variadic.
 func TestPrepareVariadicCallInterface_ChecksVariadicStack(t *testing.T) {
 	i64 := types.SInt64TypeDescriptor
-	args := []*types.TypeDescriptor{i64, i64, i64, i64, i64, i64, i64, i64, i64}
 	var cif types.CallInterface
-	err := PrepareVariadicCallInterface(&cif, types.DefaultCall, 1, i64, args)
-	if runtime.GOARCH == "arm64" && (runtime.GOOS == "darwin" || runtime.GOOS == "ios") {
-		if !errors.Is(err, ErrTooManyArguments) {
-			t.Errorf("1 fixed + 8 variadic int64: err = %v, want ErrTooManyArguments", err)
-		}
-		// 7 variadic words fit.
-		if err7 := PrepareVariadicCallInterface(&cif, types.DefaultCall, 1, i64, args[:8]); err7 != nil {
-			t.Errorf("1 fixed + 7 variadic int64: %v", err7)
+	if runtime.GOARCH != "arm64" || (runtime.GOOS != "darwin" && runtime.GOOS != "ios") {
+		args := []*types.TypeDescriptor{i64, i64, i64, i64, i64, i64, i64, i64, i64}
+		if err := PrepareVariadicCallInterface(&cif, types.DefaultCall, 1, i64, args); err != nil {
+			t.Errorf("1 fixed + 8 variadic int64: %v", err)
 		}
 		return
 	}
-	if err != nil {
-		t.Errorf("1 fixed + 8 variadic int64: %v", err)
+	args := make([]*types.TypeDescriptor, 1+8193)
+	for i := range args {
+		args[i] = i64
+	}
+	if err := PrepareVariadicCallInterface(&cif, types.DefaultCall, 1, i64, args); !errors.Is(err, ErrTooManyArguments) {
+		t.Errorf("1 fixed + 8193 variadic int64: err = %v, want ErrTooManyArguments", err)
+	}
+	if err := PrepareVariadicCallInterface(&cif, types.DefaultCall, 1, i64, args[:1+8192]); err != nil {
+		t.Errorf("1 fixed + 8192 variadic int64: %v", err)
 	}
 }
