@@ -358,6 +358,28 @@ func TestCallback_BoolArg(t *testing.T) {
 	}
 }
 
+// Eight integer arguments put the bool on the stack on both amd64 and
+// arm64. Only its low byte carries the value, even when the word is dirty.
+func TestCallback_BoolStackArg(t *testing.T) {
+	var got bool
+	ptr := NewCallback(func(_, _, _, _, _, _, _, _ uintptr, flag bool) {
+		got = flag
+	})
+	var frame [128]uintptr
+	slot := callbackStackIndex(8 - callbackIntRegCount())
+	for _, tc := range []struct {
+		word uintptr
+		want bool
+	}{{0x100, false}, {0x101, true}} {
+		got = !tc.want
+		frame[slot] = tc.word
+		callbackWrap(&callbackArgs{index: callbackIndex(ptr), args: unsafe.Pointer(&frame)})
+		if got != tc.want {
+			t.Errorf("stack bool from %#x = %v, want %v", tc.word, got, tc.want)
+		}
+	}
+}
+
 // Test callback with boolean return value.
 func TestCallback_BoolReturn(t *testing.T) {
 	callback := func(x int) bool {
