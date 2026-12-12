@@ -259,10 +259,12 @@ Go callback function (user code)
 
 2000 pre-compiled trampoline entries per process:
 
-**AMD64** (`callback_amd64.s`) — 5 bytes per entry:
+**AMD64** (`callback_amd64.s`) — 16 bytes per entry:
 
 ```asm
-CALL ·callbackDispatcher   // 5-byte CALL, index derived from return address
+MOVL $N, R11               // load callback index
+JMP  ·callbackDispatcher   // jump (no CALL — the dispatcher's RET goes to the C caller)
+PCALIGN $16                // pad the entry to 16 bytes
 ```
 
 **ARM64** (`callback_arm64.s`) — 8 bytes per entry:

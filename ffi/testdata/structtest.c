@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdarg.h>
+#include <string.h>
 
 // Scalar float returns use XMM0 on Windows AMD64. Keep a pointer argument so
 // the end-to-end tests exercise the same call shape as pointer-based native APIs.
@@ -425,6 +426,29 @@ double split_mixed_after_6i(int64_t r0, int64_t r1, int64_t r2, int64_t r3, int6
            100 * s.b + 100000 * last;
 }
 
+// Passes 0x100 in the register of a callback argument that Go declares as
+// bool: the low byte, which is all a C _Bool defines, is 0, so the callback
+// must see false. The upper bits of a _Bool register are unspecified.
+typedef int64_t (*bool_word_cb)(uint64_t, uint64_t);
+int64_t cb_call_bool_dirty(bool_word_cb f) {
+    return f(0x100, 0x101);
+}
+
+// A C string view ({pointer, length}, as WGPUStringView) handed to a Go
+// callback whose struct argument holds a Go string of the same shape.
+typedef struct { const char *data; uint64_t length; } goffi_string_view;
+typedef int64_t (*string_view_cb)(goffi_string_view);
+int64_t cb_call_string_view(string_view_cb f) {
+    goffi_string_view v = { "hello", 5 };
+    return f(v);
+}
+
+// Passes p to a callback whose argument is a named unsafe.Pointer type.
+typedef int64_t (*ptr_cb)(void *);
+int64_t cb_call_ptr(ptr_cb f, void *p) {
+    return f(p);
+}
+
 // Callbacks with the same shapes: C calls the Go callback.
 int64_t cb_call_split_s16(int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t,
                                        struct pair_i64, int64_t)) {
@@ -468,3 +492,173 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
 }
+
+// Universal callers for the callback fast-path tests. f is called with eight
+// integer words and eight doubles given as raw bits. Integer and float
+// arguments use separate register sequences (System V, AAPCS64 and Apple
+// arm64 alike), so a callback of at most 8 integer and 8 float scalar
+// arguments, in any order, finds each of its arguments where its own
+// prototype says; on amd64 the seventh and eighth integers are on the stack.
+// The Go test chooses every bit of every word, including the bits above a
+// narrow argument. One caller returns the integer return register, the other
+// the float one.
+typedef uint64_t (*fp_int_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                              uint64_t, uint64_t, double, double, double, double, double,
+                              double, double, double);
+typedef double (*fp_flt_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                            uint64_t, uint64_t, double, double, double, double, double,
+                            double, double, double);
+
+uint64_t cb_fp_call_int(void *f, const uint64_t *i, const uint64_t *dbits) {
+    double d[8];
+    memcpy(d, dbits, sizeof d);
+    return ((fp_int_fn)f)(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7],
+                          d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+}
+
+uint64_t cb_fp_call_flt(void *f, const uint64_t *i, const uint64_t *dbits) {
+    double d[8], r;
+    uint64_t bits;
+    memcpy(d, dbits, sizeof d);
+    r = ((fp_flt_fn)f)(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7],
+                       d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+    memcpy(&bits, &r, sizeof bits);
+    return bits;
+}
+
+// Calls f(depth) and adds one: a callback that calls this again with its own
+// address and depth-1 nests C and Go frames (reentrancy).
+uint64_t cb_fp_reenter(uint64_t (*f)(uint64_t), uint64_t depth) {
+    return f(depth) + 1;
+}
+
+// ---------------------------------------------------------------------------
+// Callback benchmarks and stress tests (callback_bench_test.go,
+// callback_stress_test.go). C checks every result itself, so a wrong value
+// is counted even when Go cannot see it.
+
+typedef uintptr_t (*cbx_u2)(uintptr_t, uintptr_t);
+typedef double (*cbx_f1)(double);
+typedef void (*cbx_v0)(void);
+// Eight integer arguments, the most a fast path takes: on System V amd64 the
+// seventh and eighth go on the stack.
+typedef uintptr_t (*cbx_u8)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                            uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+
+// The values the Go callbacks compute, so C can check them.
+static uintptr_t cbx_u2_want(uintptr_t a, uintptr_t b) { return a * 2654435761u ^ b; }
+static uintptr_t cbx_u8_want(uintptr_t i) {
+    // a0 + 2*a1 + ... + 8*a7 for a_k = i+k+1: each argument has its own weight.
+    uintptr_t r = 0;
+    for (uintptr_t k = 0; k < 8; k++) r += (k + 1) * (i + k + 1);
+    return r;
+}
+
+// Benchmark loops: call f n times and keep the results live.
+uintptr_t cbx_loop_u2(cbx_u2 f, int64_t n) {
+    uintptr_t acc = 0;
+    for (int64_t i = 0; i < n; i++) acc += f((uintptr_t)i, acc);
+    return acc;
+}
+double cbx_loop_f1(cbx_f1 f, int64_t n) {
+    double acc = 0;
+    for (int64_t i = 0; i < n; i++) acc += f((double)i);
+    return acc;
+}
+void cbx_loop_v0(cbx_v0 f, int64_t n) {
+    for (int64_t i = 0; i < n; i++) f();
+}
+uintptr_t cbx_loop_u8(cbx_u8 f, int64_t n) {
+    uintptr_t acc = 0;
+    for (int64_t i = 0; i < n; i++) {
+        uintptr_t u = (uintptr_t)i;
+        acc += f(u + 1, u + 2, u + 3, u + 4, u + 5, u + 6, u + 7, u + 8);
+    }
+    return acc;
+}
+
+// Checked loops: return how many results were wrong.
+int64_t cbx_check_u2(cbx_u2 f, uintptr_t tag, int64_t n) {
+    int64_t bad = 0;
+    for (int64_t i = 0; i < n; i++)
+        if (f((uintptr_t)i, tag) != cbx_u2_want((uintptr_t)i, tag)) bad++;
+    return bad;
+}
+int64_t cbx_check_u8(cbx_u8 f, int64_t n) {
+    int64_t bad = 0;
+    for (int64_t i = 0; i < n; i++) {
+        uintptr_t u = (uintptr_t)i;
+        if (f(u + 1, u + 2, u + 3, u + 4, u + 5, u + 6, u + 7, u + 8) != cbx_u8_want(u)) bad++;
+    }
+    return bad;
+}
+
+// Calls fns[k](k, round) for every k, in an order that changes each round,
+// and counts results other than cbx_u2_want(k, round). Each callback must
+// answer for its own slot.
+int64_t cbx_check_each(cbx_u2 *fns, int64_t n, int64_t rounds) {
+    int64_t bad = 0;
+    for (int64_t r = 0; r < rounds; r++)
+        for (int64_t j = 0; j < n; j++) {
+            int64_t k = (j * 7919 + r * 104729) % n;
+            if (fns[k]((uintptr_t)k, (uintptr_t)r) != cbx_u2_want((uintptr_t)k, (uintptr_t)r)) bad++;
+        }
+    return bad;
+}
+
+// Calls f(depth, 0) and adds one: the Go callback calls back in here with
+// depth-1, so C and Go frames alternate depth times.
+uintptr_t cbx_recurse(cbx_u2 f, uintptr_t depth) {
+    return f(depth, 0) + 1;
+}
+
+#ifndef _WIN32
+#include <pthread.h>
+
+struct cbx_job { cbx_u2 f; cbx_u8 m; uintptr_t tag; int64_t n; int64_t bad; };
+
+static void *cbx_job_run(void *p) {
+    struct cbx_job *j = p;
+    j->bad = j->m ? cbx_check_u8(j->m, j->n) : cbx_check_u2(j->f, j->tag, j->n);
+    return NULL;
+}
+
+// Runs the checked loop on nthreads new C threads at once, thread k with tag
+// base+k (or the u8 callback m, when it is not NULL). Returns the wrong
+// results counted, or -1 if a thread could not be started.
+int64_t cbx_threads(cbx_u2 f, cbx_u8 m, uintptr_t base, int64_t nthreads, int64_t n) {
+    pthread_t t[64];
+    struct cbx_job j[64];
+    if (nthreads < 1 || nthreads > 64) return -1;
+    int64_t started = 0, bad = 0;
+    for (int64_t k = 0; k < nthreads; k++) {
+        j[k] = (struct cbx_job){f, m, base + (uintptr_t)k, n, 0};
+        if (pthread_create(&t[k], NULL, cbx_job_run, &j[k]) != 0) break;
+        started++;
+    }
+    for (int64_t k = 0; k < started; k++) {
+        pthread_join(t[k], NULL);
+        bad += j[k].bad;
+    }
+    return started == nthreads ? bad : -1;
+}
+
+struct cbx_loop_job { cbx_u2 f; int64_t n; uintptr_t acc; };
+
+static void *cbx_loop_run(void *p) {
+    struct cbx_loop_job *j = p;
+    j->acc = cbx_loop_u2(j->f, j->n);
+    return NULL;
+}
+
+// cbx_loop_u2 on one new C thread, for timing callbacks from a thread the Go
+// runtime has not seen. Returns the loop's sum, or 0 if the thread could not
+// be started.
+uintptr_t cbx_loop_u2_cthread(cbx_u2 f, int64_t n) {
+    pthread_t t;
+    struct cbx_loop_job j = {f, n, 0};
+    if (pthread_create(&t, NULL, cbx_loop_run, &j) != 0) return 0;
+    pthread_join(t, NULL);
+    return j.acc;
+}
+#endif

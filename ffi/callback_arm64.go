@@ -25,6 +25,7 @@ const maxCallbacks = 2000
 var callbacks struct {
 	mu    sync.Mutex
 	funcs [maxCallbacks]reflect.Value
+	fast  [maxCallbacks]fastPathFunc // direct call for a fast-path signature, else nil
 	count int
 }
 
@@ -39,6 +40,12 @@ type callbackArgs struct {
 
 // NewCallback registers a Go function as a C callback and returns a function pointer.
 func NewCallback(fn any) uintptr {
+	return newCallback(fn, true)
+}
+
+// newCallback is NewCallback; with fast false the callback takes the reflect
+// path even when its signature has a fast path (the tests compare the two).
+func newCallback(fn any, fast bool) uintptr {
 	if fn == nil {
 		panic("ffi: callback function must not be nil")
 	}
@@ -60,6 +67,12 @@ func NewCallback(fn any) uintptr {
 
 	idx := callbacks.count
 	callbacks.funcs[idx] = val
+	callbacks.fast[idx] = nil
+	if fast {
+		// Fast-path signatures have at most 8 integer and 8 float scalar
+		// arguments, so all of them are in the saved registers.
+		callbacks.fast[idx] = newFastCallback(fn, val)
+	}
 	callbacks.count++
 
 	return trampolineEntryAddr(idx)
@@ -141,7 +154,12 @@ var callbackWrap_call = callbackWrap
 func callbackWrap(a *callbackArgs) {
 	callbacks.mu.Lock()
 	fn := callbacks.funcs[a.index]
+	fast := callbacks.fast[a.index]
 	callbacks.mu.Unlock()
+	if fast != nil {
+		fast(a)
+		return
+	}
 
 	typ := fn.Type()
 	numArgs := typ.NumIn()
@@ -198,7 +216,8 @@ func callbackWrap(a *callbackArgs) {
 		case reflect.Bool:
 			// A C _Bool is one byte; the rest of its register is unspecified.
 			p := nextSlot(false, argType)
-			val = reflect.ValueOf(*(*uint8)(p) != 0)
+			val = reflect.New(argType).Elem() // named bool types too
+			val.SetBool(*(*uint8)(p) != 0)
 
 		case reflect.Pointer:
 			p := nextSlot(false, argType)
@@ -206,7 +225,7 @@ func callbackWrap(a *callbackArgs) {
 
 		case reflect.UnsafePointer:
 			p := nextSlot(false, argType)
-			val = reflect.ValueOf(*(*unsafe.Pointer)(p))
+			val = reflect.ValueOf(*(*unsafe.Pointer)(p)).Convert(argType) // named unsafe.Pointer types too
 
 		default:
 			p := nextSlot(false, argType)
