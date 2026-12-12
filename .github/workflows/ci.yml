@@ -361,8 +361,9 @@ jobs:
       # C compiler. Require one for the runner's own architecture wherever it
       # exists, so losing it fails the job instead of turning those tests into
       # skips. windows-11-arm only has an x86-64 MinGW gcc, which cannot build
-      # a DLL an arm64 process can load; there the tests skip and say why.
-      GOFFI_REQUIRE_TESTLIB: ${{ matrix.os != 'windows-11-arm' && '1' || '' }}
+      # a DLL an arm64 process can load; the job installs clang from MSYS2's
+      # CLANGARM64 environment there (see the steps).
+      GOFFI_REQUIRE_TESTLIB: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -389,6 +390,24 @@ jobs:
       - name: Verify dependencies
         run: go mod verify
 
+      # A C compiler for windows/arm64, so the C-backed tests and the
+      # generated ABI conformance test (docs/ABI_CONFORMANCE.md) run there.
+      - name: Install clang for Windows arm64
+        if: matrix.os == 'windows-11-arm'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          install: mingw-w64-clang-aarch64-clang
+
+      - name: Put clang on PATH (Windows arm64)
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          "${{ steps.msys2.outputs.msys2-location }}\clangarm64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "CC=clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # Note: go vet is included in golangci-lint job (with proper exclusions)
       # Running it separately would fail on assembly code and unsafe.Pointer usage
 
@@ -409,6 +428,16 @@ jobs:
       - name: Run internal package tests
         shell: bash
         run: go test -count=1 -v ./internal/...
+
+      # goffi against libffi (internal/libffitest, docs/ABI_CONFORMANCE.md):
+      # libffi decodes each argument by its own reading of the ABI. It needs
+      # the internal linker until #72 is fixed.
+      - name: Check calls against libffi (Linux, cgo=1)
+        if: runner.os == 'Linux' && matrix.cgo == '1'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libffi-dev
+          GOFFI_LIBFFI_CASES=20000 go test -count=1 -v -tags goffi_libffi \
+            -ldflags=-linkmode=internal -run TestLibffiRandom ./internal/libffitest
 
       # The race detector needs cgo. -race also turns on checkptr, which
       # stops the test when an unsafe.Pointer conversion reaches past a Go
@@ -471,7 +500,10 @@ jobs:
     needs: [lint, formatting]
     env:
       CGO_ENABLED: ${{ matrix.cgo }}
-      GOFFI_REQUIRE_TESTLIB: ${{ matrix.os != 'windows-11-arm' && '1' || '' }} # see the test job
+      # windows-11-arm: this job doesn't install MSYS2's clang as the test
+      # job does, so the C-backed tests run only if the runner has a C
+      # compiler for arm64, and skip otherwise.
+      GOFFI_REQUIRE_TESTLIB: ${{ matrix.os != 'windows-11-arm' && '1' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -671,6 +703,16 @@ jobs:
           cache-dependency-path: go.sum
       - name: Verify interpreter, SONAMEs and the Alpine runtime
         run: scripts/check-musl.sh
+      # The generated ABI conformance test (docs/ABI_CONFORMANCE.md), built
+      # natively on Alpine against musl, with Alpine's gcc as the reference.
+      - name: ABI conformance on Alpine
+        run: |
+          docker run --rm -v "$PWD":/src -w /src \
+            -e CGO_ENABLED=0 -e GOFFI_REQUIRE_TESTLIB=1 -e GOFLAGS=-buildvcs=false \
+            "golang:${{ matrix.go == 'stable' && 'alpine' || format('{0}-alpine', matrix.go) }}" \
+            sh -c 'set -o pipefail; apk add -q gcc musl-dev &&
+              go test -count=1 -run TestABIConformance -v ./ffi | tee /tmp/abi.out &&
+              { [ "$(go env GOARCH)" != amd64 ] || grep -q -- "--- PASS: TestABIConformance_Generated" /tmp/abi.out; }'
 
   benchmarks:
     name: Benchmarks
