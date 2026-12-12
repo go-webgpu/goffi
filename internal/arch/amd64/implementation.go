@@ -55,7 +55,9 @@ func (i *Implementation) handleReturn(
 	}
 
 	// Structs > 16 bytes are returned via hidden first argument (sret pointer);
-	// the callee writes directly into the buffer, so nothing to do here.
+	// the callee writes directly into the buffer, so nothing to do here. A
+	// smaller packed struct returned that way has ReturnViaPointer in Flags,
+	// which the check below handles.
 	if cif.ReturnType.Kind == types.StructType && cif.ReturnType.Size > 16 {
 		return nil
 	}
@@ -95,17 +97,22 @@ func (i *Implementation) handleReturn(
 		//                  ReturnStRaxXmm0  → {INTEGER, SSE}     — RAX  : XMM0
 		//                  ReturnStXmm0Rax  → {SSE, INTEGER}     — XMM0 : RAX
 		//                  ReturnStXmm0Xmm1 → {SSE, SSE}         — XMM0 : XMM1  (e.g. NSPoint)
+		//                Or one eightbyte (ReturnInXMM64, ReturnInt64) when the second is
+		//                all padding, as in an aligned(16) struct of one double.
 		//   > 16 bytes : returned via hidden sret pointer (handled above before the switch)
 		size := cif.ReturnType.Size
-		if size <= 8 {
+		if size <= 8 || cif.Flags == types.ReturnInXMM64 || cif.Flags == types.ReturnInt64 {
 			// One eightbyte: XMM0 when it is SSE class (System V only, see
 			// classifyReturnAMD64), RAX otherwise. rvalue is the caller's
 			// struct, not a register-sized buffer: write exactly its size.
+			// A 9-16 byte struct whose second eightbyte is padding comes
+			// back the same way, and its padding is left alone.
 			word := retVal
 			if cif.Flags == types.ReturnInXMM64 {
 				word = *(*uint64)(unsafe.Pointer(&fret))
 			}
-			copy(unsafe.Slice((*byte)(rvalue), size), (*[8]byte)(unsafe.Pointer(&word))[:size])
+			n := min(size, 8)
+			copy(unsafe.Slice((*byte)(rvalue), n), (*[8]byte)(unsafe.Pointer(&word))[:n])
 			break
 		}
 		// 9-16B: reconstruct from the correct register pair.

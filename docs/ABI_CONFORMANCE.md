@@ -1,0 +1,128 @@
+# ABI conformance
+
+How closely goffi's calls match what a C compiler does, and how that is checked. The reference is the C compiler on each platform, not this document. When the two disagree, goffi is wrong.
+
+## How it is checked
+
+`TestABIConformance_Generated` (`ffi/abi_conformance_e2e_test.go`, generator in `ffi/abigen_test.go`) generates C types and functions, compiles them with every C compiler it finds for the architecture, and calls them through goffi:
+
+- **Layout:** goffi's size and alignment for each generated struct against `sizeof` and `_Alignof`.
+- **Calls from Go:** each function copies its arguments into a buffer and returns a byte pattern. The test compares the bytes, skipping padding, and checks that each narrow integer argument arrived widened to 32 bits.
+- **Variadic calls:** arguments after the `...` are read back with `va_arg`.
+- **Callbacks:** C fills each argument with a pattern and calls a Go function, which records what it got and returns a pattern that C stores.
+- **Corpus:** `ffi/testdata/abi_corpus.txt` keeps every generated case that once failed and runs it on every run.
+
+Calls run in a child process, so a crash fails one case. A signature goffi refuses for a documented reason counts as unsupported, not failed.
+
+```bash
+go test -run TestABIConformance ./ffi                     # seed 1, 400 functions
+GOFFI_ABI_SEED=random GOFFI_ABI_CASES=2000 go test -run TestABIConformance -v ./ffi
+GOFFI_ABI_REPORT=report.md go test -run TestABIConformance ./ffi   # the tables below
+```
+
+A failure prints the seed and case that reproduce it; `GOFFI_ABI_KEEP=<dir>` keeps the C source. A new failure goes into the corpus with its fix.
+
+### Against libffi
+
+`internal/libffitest` checks goffi against libffi instead of a compiler, with no compile step, so it runs as a Go fuzz test. Each case builds one signature as a goffi descriptor and as a libffi type, and goffi calls a libffi closure of it:
+
+- **Layout:** goffi's struct size and alignment against libffi's.
+- **Calls:** the closure records the arguments as libffi decodes them, and returns a byte pattern. The test compares both, skipping padding. Variadic calls are included.
+
+libffi lays out every struct at natural alignment, so packed and `aligned(16)` structs stay with the compiler test above. The libffi closure doesn't call back into goffi, so callbacks aren't covered here either.
+
+It needs cgo and libffi (`libffi-dev`), builds only with `-tags goffi_libffi`, and links with the internal linker: goffi can't yet be linked with the external one (#72).
+
+```bash
+CGO_ENABLED=1 go test -tags goffi_libffi -ldflags=-linkmode=internal -run TestLibffiRandom ./internal/libffitest
+CGO_ENABLED=1 go test -tags goffi_libffi -ldflags=-linkmode=internal -run '^$' -fuzz FuzzLibffi ./internal/libffitest
+```
+
+CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runners.
+
+## Where it runs
+
+| Platform | In CI | Compilers |
+|---|---|---|
+| Linux amd64 | yes | gcc, clang |
+| Linux arm64 | with #149 | gcc |
+| macOS amd64, arm64 | with #150 | Apple clang |
+| Windows amd64 | with #151 | clang or gcc from the runner |
+| Windows arm64 | with #151, with clang from MSYS2 CLANGARM64 | clang |
+| FreeBSD amd64 | with #152 (VM) | cc (clang) |
+| NetBSD amd64 | with #152 (VM) | cc (gcc) |
+| Linux amd64, musl | yes (Alpine) | gcc |
+| Linux arm64, musl | with #149 (Alpine) | gcc |
+| FreeBSD, NetBSD arm64 | built and linted only: the VMs are amd64 | — |
+| Android arm64 | built only: no arm64 Android runner | — |
+
+## What goffi supports
+
+| C feature | Descriptor | Status |
+|---|---|---|
+| Integers, `float`, `double`, pointers | predefined descriptors | supported |
+| `_Bool` | `UInt8TypeDescriptor`, holding 0 or 1 | supported |
+| Structs, natural layout | `StructType` with Size 0: goffi lays it out | supported |
+| `__attribute__((packed))`, `#pragma pack(n)` | filled in by hand, or the struct's `Alignment` caps its members (README) | supported |
+| `__attribute__((aligned(16)))` structs | filled in by hand with `Alignment: 16` | supported |
+| Arrays in structs | one member per element, or one member of the element's kind with the array's size | supported |
+| Struct arguments and results of any size | | supported |
+| Variadic functions | `PrepareVariadicCallInterface` with promoted types after the `...` | supported; Windows arm64: a struct aligned to more than 8 bytes after the `...` goes where MSVC's `va_arg` reads it, which clang's doesn't (not checked) |
+| Callbacks with scalar and struct arguments | `NewCallback` with Go types | supported; Windows: no `float`/`double` |
+| Callbacks returning a struct | | **not supported**: `NewCallback` panics |
+| `long double`, `_Complex`, `__int128`, unions | no descriptor | **not supported** |
+
+goffi rejects a descriptor that no C type has, with an error rather than a crash: a `nil` or `void` argument, an invalid kind, a size that isn't its kind's or a multiple of it, a struct smaller than its members, an alignment that isn't a power of two, and (with #147) structs that contain themselves or nest more than 256 deep.
+
+### Limits
+
+| Platform | Limit | Error |
+|---|---|---|
+| Linux, macOS, BSD arm64 | 56 bytes of stack arguments (7 words) | `ErrTooManyArguments` |
+| Windows amd64 | 42 argument slots (registers and stack) | `ErrTooManyArguments` |
+| System V amd64 | 64 KiB of stack arguments | error from `PrepareCallInterface` |
+| All | 2000 callbacks for the life of the program | `NewCallback` panics |
+
+## Results
+
+Generated with `GOFFI_ABI_REPORT`. clang gives the same numbers as gcc on Linux amd64. The other platforms' results come from their CI runs.
+
+**On the other platforms,** seed 1 has no failures with #146 and #158. The first runs on arm64 and Windows found:
+
+- **arm64:** structs of 16 bytes or less passed with the wrong alignment on every OS (#158).
+- **arm64:** a padded float-only struct treated as an HFA (#146).
+- **Windows arm64:** variadic calls passing floating-point values in V registers (#158).
+
+Each of these bugs has a case in the corpus.
+
+#### linux/amd64, gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)
+
+Seed 1, 400 functions: 0 fail, 9 unsupported.
+
+| Feature | Cases | Fail | Unsupported |
+|---|---:|---:|---:|
+| #pragma pack | 223 | 0 | 0 |
+| _Bool arg | 80 | 0 | 2 |
+| _Bool result | 14 | 0 | 0 |
+| aligned(16) struct | 53 | 0 | 0 |
+| array member | 264 | 0 | 3 |
+| callback | 59 | 0 | 9 |
+| callback struct arg | 42 | 0 | 6 |
+| callback struct result | 9 | 0 | 9 |
+| capped descriptor | 224 | 0 | 0 |
+| flat array member | 279 | 0 | 7 |
+| float member | 297 | 0 | 7 |
+| more than 6 args | 188 | 0 | 3 |
+| narrow int arg | 225 | 0 | 0 |
+| nested struct | 273 | 0 | 6 |
+| packed | 223 | 0 | 0 |
+| scalar result | 182 | 0 | 0 |
+| struct arg | 331 | 0 | 6 |
+| struct arg > 16 B | 289 | 0 | 4 |
+| struct result | 151 | 0 | 9 |
+| struct result > 16 B | 113 | 0 | 7 |
+| variadic | 40 | 0 | 0 |
+| variadic struct arg | 30 | 0 | 0 |
+| void result | 67 | 0 | 0 |
+
+Unsupported: 9 × `NewCallback: ffi: unsupported callback return type: struct`
