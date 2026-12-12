@@ -305,12 +305,20 @@ func TestLayoutWindowsVariadicUsesNoVRegisters(t *testing.T) {
 	wantReg(t, locs[0], locGPR, 0, 1)
 	wantReg(t, locs[1], locGPR, 1, 1)
 
-	// A composite that does not fit in X7 goes to the stack whole.
+	// No slot is aligned past 8 bytes: v(int, struct aligned16, int64) in
+	// X1-X2 and X3, where clang's va_arg reads them.
+	locs, _ = mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, alignedChar(), types.SInt64TypeDescriptor)
+	wantReg(t, locs[1], locGPR, 1, 2)
+	wantReg(t, locs[2], locGPR, 3, 1)
+
+	// A composite may start in X7 and end on the stack.
 	pair := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
 	args := append(repeatTD(types.SInt64TypeDescriptor, 7), pair, types.SInt64TypeDescriptor)
 	locs, _ = mustLayout(t, "windows", 1, args...)
-	wantStack(t, locs[7], 0, 16, false)
-	wantStack(t, locs[8], 16, 8, true)
+	if l := locs[7]; l.kind != locSplit || l.reg != 7 || l.nregs != 1 || l.offset != 0 || l.size != 16 {
+		t.Errorf("16-byte struct after seven int64 = %+v, want X7 and 8 bytes at [sp]", l)
+	}
+	wantStack(t, locs[8], 8, 8, true)
 
 	// Without "...", Windows uses V registers.
 	locs, _ = mustLayout(t, "windows", 0, types.SInt32TypeDescriptor, types.DoubleTypeDescriptor)
