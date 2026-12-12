@@ -49,10 +49,9 @@ CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runner
 | macOS amd64, arm64 | yes | Apple clang |
 | Windows amd64 | yes | clang or gcc from the runner |
 | Windows arm64 | yes, with clang from MSYS2 CLANGARM64 | clang |
-| FreeBSD amd64 | yes (VM) | cc (clang) |
-| NetBSD amd64 | yes (VM) | cc (gcc) |
+| FreeBSD amd64, arm64 | yes (VM; arm64 under QEMU, Go stable only) | cc (clang) |
+| NetBSD amd64, arm64 | yes (VM; arm64 under QEMU, Go stable only) | cc (gcc) |
 | Linux amd64, musl | yes (Alpine) | gcc |
-| FreeBSD, NetBSD arm64 | built and linted only: the VMs are amd64 | — |
 | Android arm64 | built only: no arm64 Android runner | — |
 
 ## What goffi supports
