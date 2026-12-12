@@ -43,10 +43,8 @@ func prepareCallInterfaceCore(
 	cif.ReturnType = returnType
 
 	// Initialize composite types
-	if returnType.Size == 0 && returnType.Kind == types.StructType {
-		if err := initializeCompositeType(returnType); err != nil {
-			return err
-		}
+	if err := initializeStruct(returnType, 0); err != nil {
+		return err
 	}
 
 	if !isValidType(returnType) {
@@ -59,10 +57,14 @@ func prepareCallInterfaceCore(
 	// Calculate stack size
 	stackBytes := uintptr(0)
 	for i, t := range argTypes {
-		if t.Size == 0 && t.Kind == types.StructType {
-			if err := initializeCompositeType(t); err != nil {
-				return fmt.Errorf("argument type at index %d: %w", i, err)
-			}
+		if t == nil {
+			return newInvalidTypeAtIndexError("argTypes", 0, i, "argument type is nil")
+		}
+		if t.Kind == types.VoidType {
+			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, "void is not an argument type")
+		}
+		if err := initializeStruct(t, 0); err != nil {
+			return fmt.Errorf("argument type at index %d: %w", i, err)
 		}
 		if !isValidType(t) {
 			return newInvalidTypeAtIndexError("argTypes", int(t.Kind), i, "unsupported type kind")
@@ -206,8 +208,52 @@ func checkStackSlots(cif *types.CallInterface) error {
 	return nil
 }
 
-// initializeCompositeType initializes composite type
-func initializeCompositeType(t *types.TypeDescriptor) error {
+// maxStructDepth bounds how deeply structs nest in a descriptor. C
+// guarantees 63 levels; the bound is there so that a descriptor that
+// contains itself is rejected instead of overflowing the stack.
+const maxStructDepth = 256
+
+// initializeStruct lays out every struct in t that is not laid out yet
+// (Size 0), at any depth, and gives a scalar with Size 0 its kind's size.
+// A struct filled in by hand, as a packed one must be, keeps its own size
+// and alignment, but a Size 0 struct inside it is laid out too: only the
+// structs goffi laid out itself used to be walked, so
+// packed { struct { uint8_t; uint16_t; } in; float f; } with the inner
+// struct left at Size 0 was rejected as smaller than its members.
+//
+// It also gives a scalar member with Size 0 its kind's size. depth is how
+// many structs enclose t; deeper than maxStructDepth is an error.
+func initializeStruct(t *types.TypeDescriptor, depth int) error {
+	if t == nil {
+		return nil
+	}
+	if t.Kind != types.StructType {
+		// {Kind: SInt32Type} without a size: as a struct member it
+		// took no room and moved every member after it. A scalar's size
+		// is its natural alignment on every target goffi supports.
+		if t.Size == 0 && t.Kind != types.VoidType && isValidType(t) {
+			t.Size = naturalAlign(t)
+		}
+		return nil
+	}
+	if depth > maxStructDepth {
+		return newInvalidTypeError("struct", int(t.Kind),
+			fmt.Sprintf("structs nest deeper than %d levels (does the struct contain itself?)", maxStructDepth))
+	}
+	if t.Size == 0 {
+		return initializeCompositeType(t, depth)
+	}
+	for i, m := range t.Members {
+		if err := initializeStruct(m, depth+1); err != nil {
+			return fmt.Errorf("struct member at index %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// initializeCompositeType computes the size and alignment of struct t from
+// its members, laying out nested structs first. depth is t's nesting depth.
+func initializeCompositeType(t *types.TypeDescriptor, depth int) error {
 	if t == nil {
 		return &TypeValidationError{
 			TypeName: "compositeType",
@@ -240,10 +286,8 @@ func initializeCompositeType(t *types.TypeDescriptor) error {
 		if member == nil {
 			return newInvalidTypeAtIndexError("structMember", 0, i, "struct member is nil")
 		}
-		if member.Size == 0 && member.Kind == types.StructType {
-			if err := initializeCompositeType(member); err != nil {
-				return fmt.Errorf("struct member at index %d: %w", i, err)
-			}
+		if err := initializeStruct(member, depth+1); err != nil {
+			return fmt.Errorf("struct member at index %d: %w", i, err)
 		}
 		if !isValidType(member) {
 			return newInvalidTypeAtIndexError("structMember", int(member.Kind), i, "unsupported type kind")
@@ -285,6 +329,12 @@ const maxTypeSize = 1 << 30
 // wraps, reached the layout code (align() assumes a power of two).
 func checkLayout(t *types.TypeDescriptor) string {
 	if t.Kind == types.VoidType {
+		// Only a result can be void, and its size isn't used, but a size
+		// of 0 is no type at all: libffi rejects it too. VoidTypeDescriptor
+		// has Size 1.
+		if t.Size == 0 {
+			return "void has size 0 (use types.VoidTypeDescriptor)"
+		}
 		return ""
 	}
 	if t.Size > maxTypeSize {
@@ -296,12 +346,21 @@ func checkLayout(t *types.TypeDescriptor) string {
 		return "alignment must be a power of two"
 	}
 	if t.Kind != types.StructType {
+		// A scalar is its kind's size, or a multiple of it standing for
+		// an array (uint8_t data[7] as a 7-byte UInt8Type). The kind's
+		// size is its natural alignment on every target goffi supports.
+		if k := naturalAlign(t); t.Size == 0 || t.Size%k != 0 {
+			return fmt.Sprintf("size %d is not a multiple of the kind's size %d", t.Size, k)
+		}
 		return ""
 	}
 	var end uintptr
 	for _, m := range t.Members {
 		if m == nil {
 			return "struct member is nil"
+		}
+		if m.Kind == types.VoidType {
+			return "struct member is void"
 		}
 		if reason := checkLayout(m); reason != "" {
 			return "struct member: " + reason
