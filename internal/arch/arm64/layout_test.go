@@ -305,15 +305,20 @@ func TestLayoutWindowsVariadicUsesNoVRegisters(t *testing.T) {
 	wantReg(t, locs[0], locGPR, 0, 1)
 	wantReg(t, locs[1], locGPR, 1, 1)
 
-	// No slot is aligned past 8 bytes: v(int, struct aligned16, int64) in
-	// X1-X2 and X3, where clang's va_arg reads them.
+	// A struct aligned to 16 starts at an even register: v(int, struct
+	// aligned16, int64) in X0, X2-X3 and X4, where clang puts them and
+	// MSVC's va_arg reads them. After eight int64 it starts at [sp+16].
 	locs, _ = mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, alignedChar(), types.SInt64TypeDescriptor)
-	wantReg(t, locs[1], locGPR, 1, 2)
-	wantReg(t, locs[2], locGPR, 3, 1)
+	wantReg(t, locs[1], locGPR, 2, 2)
+	wantReg(t, locs[2], locGPR, 4, 1)
+	args := append(repeatTD(types.SInt64TypeDescriptor, 9), alignedChar(), types.SInt64TypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, args...)
+	wantStack(t, locs[9], 16, 16, false)
+	wantStack(t, locs[10], 32, 8, true)
 
 	// A composite may start in X7 and end on the stack.
 	pair := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
-	args := append(repeatTD(types.SInt64TypeDescriptor, 7), pair, types.SInt64TypeDescriptor)
+	args = append(repeatTD(types.SInt64TypeDescriptor, 7), pair, types.SInt64TypeDescriptor)
 	locs, _ = mustLayout(t, "windows", 1, args...)
 	if l := locs[7]; l.kind != locSplit || l.reg != 7 || l.nregs != 1 || l.offset != 0 || l.size != 16 {
 		t.Errorf("16-byte struct after seven int64 = %+v, want X7 and 8 bytes at [sp]", l)
