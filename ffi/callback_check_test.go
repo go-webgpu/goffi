@@ -71,8 +71,12 @@ func TestCheckCallbackStructArg(t *testing.T) {
 	}
 	for _, v := range bad {
 		typ := reflect.TypeOf(v)
-		if msg := panicMessage(func() { checkCallbackStructArg(typ) }); !strings.Contains(msg, "callback struct argument") {
+		msg := panicMessage(func() { checkCallbackStructArg(typ) })
+		if !strings.Contains(msg, "callback struct argument") {
 			t.Errorf("%s accepted (panic %q)", typ, msg)
+		}
+		if k := typ.Field(0).Type.Kind(); (k == reflect.Complex64 || k == reflect.Complex128) && !strings.Contains(msg, "complex") {
+			t.Errorf("%s: panic %q does not name complex values", typ, msg)
 		}
 	}
 	// A C function pointer field: the message names the field type to use.

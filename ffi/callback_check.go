@@ -20,7 +20,7 @@ import "reflect"
 //     in a uintptr or unsafe.Pointer field.
 //   - complex64 or complex128: C passes _Complex values in SSE registers, and
 //     the dispatcher classifies struct fields as integer or float only, so
-//     the value and every later argument arrived wrong.
+//     the value and every later argument would arrive wrong.
 //
 // Strings and slices stay allowed. A string's header is {pointer, length},
 // the shape of C views such as WGPUStringView; a slice's is three words,
@@ -37,7 +37,7 @@ func checkCallbackStructArg(t reflect.Type) {
 	case reflect.Func:
 		msg += "; C cannot produce a func value (use uintptr or unsafe.Pointer for a C function pointer)"
 	default:
-		msg += "; C cannot produce an interface, map, chan or func value"
+		msg += "; C cannot produce an interface, map or chan value"
 	}
 	panic(msg)
 }
