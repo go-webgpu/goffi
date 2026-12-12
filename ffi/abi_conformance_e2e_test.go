@@ -734,7 +734,11 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 		[]*types.TypeDescriptor{types.PointerTypeDescriptor, types.PointerTypeDescriptor}); err != nil {
 		return "", err
 	}
-	out := bytes.Repeat([]byte{0xEE}, 64)
+	outLen := 64
+	if c.ret != nil {
+		outLen = max(outLen, int(c.ret.size)+16)
+	}
+	out := bytes.Repeat([]byte{0xEE}, outLen)
 	op := unsafe.Pointer(&out[0])
 	if _, err := CallFunction(&cif, fn, nil, []unsafe.Pointer{unsafe.Pointer(&ptr), unsafe.Pointer(&op)}); err != nil {
 		return "", fmt.Errorf("call: %w", err)
@@ -753,9 +757,13 @@ func abiCallback(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLea
 		}
 	}
 	if c.ret != nil {
+		// Padding is the C caller's to copy or not, as for arguments.
 		want := abiPattern(c.ret, c.retSeed())
-		if !bytes.Equal(out[:c.ret.size], want) {
-			errs = append(errs, fmt.Sprintf("callback result (%s): C got %x, want %x", c.ret.cName(), out[:c.ret.size], want))
+		for _, l := range leavesOf(c.ret) {
+			if !bytes.Equal(out[l.off:l.off+l.size], want[l.off:l.off+l.size]) {
+				errs = append(errs, fmt.Sprintf("callback result (%s): C got %x, want %x", c.ret.cName(), out[:c.ret.size], want))
+				break
+			}
 		}
 	}
 	return strings.Join(errs, "; "), nil
