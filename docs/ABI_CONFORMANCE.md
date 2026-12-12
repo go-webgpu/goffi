@@ -80,7 +80,7 @@ GOFFI_LIBFFI_ONLY=struct_overaligned,test-call CGO_ENABLED=1 go test -tags goffi
 | Windows arm64 | yes, with clang from MSYS2 CLANGARM64 | clang |
 | FreeBSD amd64 | yes (VM) | cc (clang) |
 | NetBSD amd64 | yes (VM) | cc (gcc) |
-| Linux amd64, musl | yes (Alpine) | gcc |
+| Linux amd64 and arm64, musl | yes (Alpine) | gcc |
 | FreeBSD, NetBSD arm64 | built and linted only: the VMs are amd64 | — |
 | Android arm64 | built only: no arm64 Android runner | — |
 
