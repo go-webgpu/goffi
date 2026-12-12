@@ -28,6 +28,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-webgpu/goffi/ffi"
+	"github.com/go-webgpu/goffi/types"
 )
 
 // skip lists the tests that can't apply to goffi, with the reason.
@@ -38,13 +41,62 @@ var skip = map[string]string{
 	"longjmp":                "longjmp across call frames, which Go doesn't allow",
 }
 
-// differs lists the tests where goffi behaves differently from libffi by
-// design rather than by a bug. They are reported, not failed; one that
-// starts passing is an error, so that the list stays true.
-var differs = map[string]string{
-	"err_bad_size":           "libffi refuses a 1 GiB struct result; goffi takes sizes up to 1 GiB (the checks after that one don't run)",
-	"err_bad_typedef":        "libffi rejects a void type whose size is 0; goffi ignores the size of a void result",
-	"generic_struct_nesting": "libffi caps struct nesting below 1000 levels; this goffi has no cap (#147 adds one at 256)",
+type descriptorCheck struct {
+	differs   bool
+	assertion string
+	reason    string
+}
+
+// Probe goffi directly, independently of the shim and the C test results.
+// The nesting limit (#147) and void size check (#154) can land separately.
+func descriptorChecks() map[string]descriptorCheck {
+	void := &types.TypeDescriptor{Kind: types.VoidType, Alignment: 1}
+	nested := types.UInt8TypeDescriptor
+	for range 1000 { // DEEP in generic_struct_nesting.c
+		nested = &types.TypeDescriptor{Kind: types.StructType, Members: []*types.TypeDescriptor{nested}}
+	}
+	return map[string]descriptorCheck{
+		"err_bad_size": {
+			true,
+			"ffi_prep_cif (&cif, FFI_DEFAULT_ABI, 0, &huge, NULL) == FFI_BAD_TYPEDEF",
+			"libffi refuses a 1 GiB struct result; goffi takes sizes up to 1 GiB",
+		},
+		"err_bad_typedef": {
+			ffi.PrepareCallInterface(&types.CallInterface{}, types.DefaultCall, void, nil) == nil,
+			"ffi_prep_cif(&cif, FFI_DEFAULT_ABI, 0, &badType, arg_types) == FFI_BAD_TYPEDEF",
+			"libffi rejects a void type whose size is 0; goffi ignores the size of a void result",
+		},
+		"generic_struct_nesting": {
+			ffi.PrepareCallInterface(&types.CallInterface{}, types.DefaultCall, types.UInt8TypeDescriptor, []*types.TypeDescriptor{nested}) == nil,
+			"ffi_prep_cif (&cif, ABI_NUM, 1, &ffi_type_uint8, arg_types) == FFI_BAD_TYPEDEF",
+			"libffi refuses 1000 levels of struct nesting; goffi accepts them",
+		},
+	}
+}
+
+// An earlier refusal can mark an unrelated failure as unsupported. Only
+// accept the exact failed CHECK from the vendored test.
+func (d descriptorCheck) matches(r result) bool {
+	_, detail, ok := strings.Cut(r.detail, "Check failed:")
+	line, _, _ := strings.Cut(strings.TrimSpace(detail), "\n")
+	return ok && d.differs && (r.status == statusFail || r.status == statusUnsupported) && line == d.assertion
+}
+
+func TestDescriptorCheck(t *testing.T) {
+	d := descriptorCheck{true, "expected", "known difference"}
+	r := result{"test", statusFail, "exit status 2: Check failed:\nexpected\nSIGABRT"}
+	if !d.matches(r) {
+		t.Fatal("missed expected CHECK")
+	}
+	for _, detail := range []string{"timed out", "SIGABRT", "Check failed: different", "Check failed: expected extra"} {
+		if d.matches(result{"test", statusFail, detail}) || d.matches(result{"test", statusUnsupported, detail}) {
+			t.Errorf("masked %q", detail)
+		}
+	}
+	d.differs = false
+	if d.matches(r) {
+		t.Fatal("accepted a failure after goffi started rejecting the descriptor")
+	}
 }
 
 // skipPrefix skips tests for other architectures or for parts of libffi
@@ -93,7 +145,7 @@ var bhaibleCases = map[string]int{"test-call.c": 81, "test-callback.c": 80}
 const (
 	statusPass        = "pass"
 	statusFail        = "fail"
-	statusDiffers     = "differs"     // fails, as listed in differs: goffi differs from libffi by design
+	statusDiffers     = "differs"     // goffi differs from libffi by design
 	statusUnsupported = "unsupported" // uses something goffi doesn't support
 	statusSkip        = "skip"
 	statusNoCompile   = "nocompile" // doesn't compile against the shim
@@ -186,15 +238,18 @@ func TestLibffiSuite(t *testing.T) {
 	wg.Wait()
 
 	sort.Slice(results, func(i, j int) bool { return results[i].name < results[j].name })
+	checks := descriptorChecks()
 	count := map[string]int{}
 	for _, r := range results {
-		if why, ok := differs[r.name]; ok {
-			switch r.status {
-			case statusPass:
-				t.Errorf("%s passes now: remove it from differs (%s)", r.name, why)
-			case statusFail, statusUnsupported:
+		if d, ok := checks[r.name]; ok {
+			switch {
+			case d.matches(r):
 				r.status = statusDiffers
-				t.Logf("differs %s: %s", r.name, why)
+				t.Logf("differs %s: %s", r.name, d.reason)
+			case r.status == statusPass && d.differs:
+				t.Errorf("%s unexpectedly passes (%s)", r.name, d.reason)
+			case r.status == statusUnsupported:
+				r.status = statusFail
 			}
 		}
 		count[r.status]++
