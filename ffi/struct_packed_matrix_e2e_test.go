@@ -17,12 +17,17 @@ import (
 	"github.com/go-webgpu/goffi/types"
 )
 
+// rm is a member of kind k with a hand-filled size and alignment.
 func rm(k types.TypeKind, size, al uintptr) *types.TypeDescriptor {
 	return &types.TypeDescriptor{Kind: k, Size: size, Alignment: al}
 }
+
+// rs is a struct of members m with a hand-filled size and alignment.
 func rs(size, al uintptr, m ...*types.TypeDescriptor) *types.TypeDescriptor {
 	return &types.TypeDescriptor{Kind: types.StructType, Size: size, Alignment: al, Members: m}
 }
+
+// rrep is n copies of m, for an array member written out element by element.
 func rrep(n int, m *types.TypeDescriptor) []*types.TypeDescriptor {
 	out := make([]*types.TypeDescriptor, n)
 	for i := range out {
@@ -183,16 +188,15 @@ func probeMem(t *testing.T, lib unsafe.Pointer, name string, size uintptr) (retM
 	}
 	out := make([]byte, 64)
 	op := unsafe.Pointer(&out[0])
-	a, b, z := int64(7), int64(8), int64(0)
+	a, b := int64(7), int64(8)
 	var w [3]int64
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&w)), 24), pattern(24, 0x33))
 	// For a REG-class struct, rsi/rdx would be struct words and b/out come from
-	// later registers: out would be 0 (z) for one-eightbyte structs -> crash. So
+	// later registers: out would be 0 for one-eightbyte structs -> crash. So
 	// pass a valid pointer in every later GPR.
 	args := []unsafe.Pointer{unsafe.Pointer(&a), unsafe.Pointer(&b), unsafe.Pointer(&op),
 		unsafe.Pointer(&op), unsafe.Pointer(&op), unsafe.Pointer(&op),
 		unsafe.Pointer(&w[0]), unsafe.Pointer(&w[1]), unsafe.Pointer(&w[2])}
-	_ = z
 	if _, err := CallFunction(&cif2, fn, unsafe.Pointer(&r), args); err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +204,9 @@ func probeMem(t *testing.T, lib unsafe.Pointer, name string, size uintptr) (retM
 	return
 }
 
+// TestPackedStructs_MatchGCCAndClang asks gcc and clang whether each packed
+// struct goes in memory or in registers, as argument and result, and checks
+// that goffi passes and returns it the same way.
 func TestPackedStructs_MatchGCCAndClang(t *testing.T) {
 	libs := packedLibs(t)
 	i64 := types.SInt64TypeDescriptor
@@ -222,7 +229,9 @@ func TestPackedStructs_MatchGCCAndClang(t *testing.T) {
 				t.Fatal(err)
 			}
 			var sz int64
-			CallFunction(&cs, sym("sizeof_"), unsafe.Pointer(&sz), nil)
+			if _, err := CallFunction(&cs, sym("sizeof_"), unsafe.Pointer(&sz), nil); err != nil {
+				t.Fatalf("%s: sizeof: %v", name, err)
+			}
 			if uintptr(sz) != c.td.Size {
 				t.Fatalf("%s: C sizeof %d, descriptor %d", name, sz, c.td.Size)
 			}
@@ -255,7 +264,10 @@ func TestPackedStructs_MatchGCCAndClang(t *testing.T) {
 				op := unsafe.Pointer(&out[0])
 				a, b := int64(7), int64(8)
 				var r int64
-				CallFunction(&cif, sym("take_"), unsafe.Pointer(&r), []unsafe.Pointer{unsafe.Pointer(&a), unsafe.Pointer(&in[0]), unsafe.Pointer(&b), unsafe.Pointer(&op)})
+				if _, err := CallFunction(&cif, sym("take_"), unsafe.Pointer(&r), []unsafe.Pointer{unsafe.Pointer(&a), unsafe.Pointer(&in[0]), unsafe.Pointer(&b), unsafe.Pointer(&op)}); err != nil {
+					t.Errorf("%s take: %v", name, err)
+					continue
+				}
 				if r != 7008 || !bytes.Equal(out[:size], in) {
 					t.Errorf("%s take: r=%d out=%x want %x (compiler mem=%v)", name, r, out[:size], in, argMem)
 				}
@@ -272,7 +284,10 @@ func TestPackedStructs_MatchGCCAndClang(t *testing.T) {
 				one, b := int64(1), int64(8)
 				o := unsafe.Pointer(&one)
 				var r int64
-				CallFunction(&cif, sym("take7_"), unsafe.Pointer(&r), []unsafe.Pointer{o, o, o, o, o, o, unsafe.Pointer(&in[0]), unsafe.Pointer(&b), unsafe.Pointer(&op)})
+				if _, err := CallFunction(&cif, sym("take7_"), unsafe.Pointer(&r), []unsafe.Pointer{o, o, o, o, o, o, unsafe.Pointer(&in[0]), unsafe.Pointer(&b), unsafe.Pointer(&op)}); err != nil {
+					t.Errorf("%s take7: %v", name, err)
+					continue
+				}
 				if r != 8006 || !bytes.Equal(out[:size], in) {
 					t.Errorf("%s take7: r=%d out=%x want %x", name, r, out[:size], in)
 				}
@@ -287,7 +302,10 @@ func TestPackedStructs_MatchGCCAndClang(t *testing.T) {
 				op := unsafe.Pointer(&out[0])
 				x, y := 7.0, 8.0
 				var r float64
-				CallFunction(&cif, sym("takef_"), unsafe.Pointer(&r), []unsafe.Pointer{unsafe.Pointer(&x), unsafe.Pointer(&in[0]), unsafe.Pointer(&y), unsafe.Pointer(&op)})
+				if _, err := CallFunction(&cif, sym("takef_"), unsafe.Pointer(&r), []unsafe.Pointer{unsafe.Pointer(&x), unsafe.Pointer(&in[0]), unsafe.Pointer(&y), unsafe.Pointer(&op)}); err != nil {
+					t.Errorf("%s takef: %v", name, err)
+					continue
+				}
 				if r != 7008 || !bytes.Equal(out[:size], in) {
 					t.Errorf("%s takef: r=%v out=%x want %x", name, r, out[:size], in)
 				}
@@ -300,7 +318,10 @@ func TestPackedStructs_MatchGCCAndClang(t *testing.T) {
 				}
 				out := bytes.Repeat([]byte{0xEE}, 64)
 				seed := int64(0x21)
-				CallFunction(&cif, sym("ret_"), unsafe.Pointer(&out[0]), []unsafe.Pointer{unsafe.Pointer(&seed)})
+				if _, err := CallFunction(&cif, sym("ret_"), unsafe.Pointer(&out[0]), []unsafe.Pointer{unsafe.Pointer(&seed)}); err != nil {
+					t.Errorf("%s ret: %v", name, err)
+					continue
+				}
 				if !bytes.Equal(out[:size], pattern(size, 0x21)) {
 					t.Errorf("%s ret: %x want %x (compiler mem=%v)", name, out[:size], pattern(size, 0x21), retMem)
 				}

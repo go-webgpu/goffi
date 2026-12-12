@@ -109,8 +109,8 @@ import (
 	"unsafe"
 )
 
-// ScalarKinds are the scalar types both goffi and libffi describe, in the
-// order of the C scalars table.
+// NumScalars is the number of scalar types both goffi and libffi describe,
+// in the order of the C scalars table.
 const NumScalars = 11
 
 // Type is one C type, built for libffi; the test builds the goffi
@@ -174,9 +174,8 @@ func (t *Type) Free() {
 // Func is a libffi closure of one signature: it records the arguments it
 // receives and returns the bytes put in RetBuf.
 type Func struct {
-	f     *C.lf_fn
-	atype *C.ffi_type
-	at    **C.ffi_type
+	f  *C.lf_fn
+	at **C.ffi_type
 }
 
 // NewFunc makes a closure. nfixed < 0 means not variadic. ret nil is void.

@@ -480,3 +480,12 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
 }
+
+// aligned(16) structs whose second eightbyte is padding: System V passes and
+// returns them in one register, XMM0 for the double and RAX for the uint16_t.
+struct __attribute__((aligned(16))) pad_d { double d; };
+struct __attribute__((aligned(16))) pad_u16 { uint16_t v; };
+double pad_take_d(struct pad_d s, int64_t x, double y) { return s.d + 10 * (double)x + 100 * y; }
+int64_t pad_take_u16(struct pad_u16 s, int64_t x, double y) { return s.v + 100000 * x + (int64_t)(10 * y); }
+struct pad_d pad_ret_d(double d) { struct pad_d s = {d}; return s; }
+struct pad_u16 pad_ret_u16(uint16_t v) { struct pad_u16 s = {v}; return s; }
