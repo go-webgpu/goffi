@@ -468,3 +468,36 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
 }
+
+// C calls a Go callback that returns a struct, and stores what it got (#144).
+// The C compiler decides where each part of the result comes back: RAX and
+// RDX, XMM0 and XMM1, or a buffer whose address goes first in RDI, which
+// shifts the arguments by one register.
+struct ret_i32x2 { int32_t a, b; };
+struct ret_i64x2 { int64_t a, b; };
+struct ret_f64x2 { double a, b; };
+struct ret_f32x3 { float a, b, c; };
+struct ret_i64_f64 { int64_t a; double b; };
+struct ret_f64_i64 { double a; int64_t b; };
+struct ret_f32_i32_f64 { float a; int32_t b; double c; };
+struct ret_u8x3 { uint8_t a, b, c; };
+struct ret_i64x3 { int64_t a, b, c; };
+struct ret_mix40 { double a; int32_t b; float c; int64_t d; uint8_t e; double f; };
+
+void cb_ret_i32x2(struct ret_i32x2 (*f)(int32_t), int32_t x, struct ret_i32x2 *out) { *out = f(x); }
+void cb_ret_i64x2(struct ret_i64x2 (*f)(int64_t), int64_t x, struct ret_i64x2 *out) { *out = f(x); }
+void cb_ret_f64x2(struct ret_f64x2 (*f)(double), double x, struct ret_f64x2 *out) { *out = f(x); }
+void cb_ret_f32x3(struct ret_f32x3 (*f)(float), float x, struct ret_f32x3 *out) { *out = f(x); }
+void cb_ret_i64_f64(struct ret_i64_f64 (*f)(int64_t), int64_t x, struct ret_i64_f64 *out) { *out = f(x); }
+void cb_ret_f64_i64(struct ret_f64_i64 (*f)(int64_t), int64_t x, struct ret_f64_i64 *out) { *out = f(x); }
+void cb_ret_f32_i32_f64(struct ret_f32_i32_f64 (*f)(int64_t), int64_t x, struct ret_f32_i32_f64 *out) { *out = f(x); }
+void cb_ret_u8x3(struct ret_u8x3 (*f)(int64_t), int64_t x, struct ret_u8x3 *out) { *out = f(x); }
+// Over 16 bytes: returned through a buffer of the caller's, with all six
+// integer argument registers taken so the last argument goes on the stack.
+void cb_ret_i64x3(struct ret_i64x3 (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t),
+                  struct ret_i64x3 *out) {
+    *out = f(1, 2, 3, 4, 5, 6);
+}
+void cb_ret_mix40(struct ret_mix40 (*f)(int64_t, double), int64_t x, double y, struct ret_mix40 *out) {
+    *out = f(x, y);
+}

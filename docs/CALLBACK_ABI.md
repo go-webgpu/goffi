@@ -15,7 +15,9 @@ so a caller can tell an unimplemented case from a broken one.
 | **android** arm64 | rejected by design (see `docs/ANDROID.md`) | | |
 
 Return values follow the same rows: amd64 and arm64 return integers, pointers,
-bool and floats; Windows returns exactly one uintptr-sized value.
+bool and floats, and amd64 also structs (in RAX and RDX, XMM0 and XMM1, or
+through the caller's buffer above 16 bytes); arm64 rejects a struct result as
+it rejects a struct argument. Windows returns exactly one uintptr-sized value.
 
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
