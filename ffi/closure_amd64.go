@@ -6,6 +6,7 @@
 package ffi
 
 import (
+	"runtime"
 	"strconv"
 	"unsafe"
 
@@ -40,7 +41,7 @@ func NewClosure(cif *types.CallInterface, fn ClosureFunc) (uintptr, error) {
 		return 0, &InvalidCallInterfaceError{Field: "fn", Reason: "closure function is nil", Index: -1}
 	}
 	if cif.Convention != types.UnixCallingConvention {
-		return 0, &CallingConventionError{Convention: int(cif.Convention), Platform: "unix/amd64",
+		return 0, &CallingConventionError{Convention: int(cif.Convention), Platform: runtime.GOOS + "/" + runtime.GOARCH,
 			Reason: "closures use the System V convention"}
 	}
 	for i, t := range cif.ArgTypes {
@@ -58,7 +59,7 @@ func NewClosure(cif *types.CallInterface, fn ClosureFunc) (uintptr, error) {
 	callbacks.mu.Lock()
 	defer callbacks.mu.Unlock()
 	if callbacks.count >= maxCallbacks {
-		return 0, &InvalidCallInterfaceError{Field: "cif", Reason: "callback limit reached (2000 callbacks maximum)", Index: -1}
+		return 0, ErrCallbackLimit
 	}
 	idx := callbacks.count
 	callbacks.closures[idx] = &closure{cif: *cif, fn: fn}
