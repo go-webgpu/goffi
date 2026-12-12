@@ -531,8 +531,7 @@ func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (
 	if c.kind == variadicCall && runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
 		for _, a := range c.args[c.nfixed:] {
 			if a.scalar == nil && a.align > 8 {
-				return "", fmt.Errorf("%w: an over-aligned struct after \"...\" (Windows arm64 C compilers read it from different slots)",
-					errABIUnsupported)
+				return "", fmt.Errorf("%w: struct aligned to 16 after \"...\" (MSVC, clang read it apart)", errABIUnsupported)
 			}
 		}
 	}

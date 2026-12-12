@@ -500,7 +500,10 @@ jobs:
     needs: [lint, formatting]
     env:
       CGO_ENABLED: ${{ matrix.cgo }}
-      GOFFI_REQUIRE_TESTLIB: ${{ matrix.os != 'windows-11-arm' && '1' || '' }} # see the test job
+      # windows-11-arm: this job doesn't install MSYS2's clang as the test
+      # job does, so the C-backed tests run only if the runner has a C
+      # compiler for arm64, and skip otherwise.
+      GOFFI_REQUIRE_TESTLIB: ${{ matrix.os != 'windows-11-arm' && '1' || '' }}
     strategy:
       fail-fast: false
       matrix:
