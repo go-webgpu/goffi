@@ -391,7 +391,7 @@ jobs:
         run: go mod verify
 
       # A C compiler for windows/arm64, so the C-backed tests and the
-      # generated ABI conformance test (docs/ABI_COMPLIANCE.md) run there.
+      # generated ABI conformance test (docs/ABI_CONFORMANCE.md) run there.
       - name: Install clang for Windows arm64
         if: matrix.os == 'windows-11-arm'
         id: msys2
