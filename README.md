@@ -453,7 +453,7 @@ if err != nil {
 | macOS | amd64 | System V | CI: tests on a native runner |
 | macOS | arm64 | AAPCS64 | CI: tests on a native runner |
 | FreeBSD | amd64 | System V | CI: tests in FreeBSD 14 and 15 VMs |
-| FreeBSD | arm64 | AAPCS64 | CI: cross-compiled build and test build (tests not run yet) |
+| FreeBSD | arm64 | AAPCS64 | CI: tests in a FreeBSD 15.1 VM under QEMU |
 | Android | arm64 | AAPCS64 (Bionic) | Guarded preview (API 29+), cross-compiled in CI |
 
 ---
