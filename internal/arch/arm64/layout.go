@@ -36,9 +36,13 @@ import (
 //     variadic arguments, which take whole 8-byte slots. On Apple platforms
 //     every variadic argument goes on the stack.
 
-// maxStackBytes is the stack area the call trampoline copies for a C call:
-// maxStackArgs 8-byte words.
-const maxStackBytes = maxStackArgs * 8
+// maxStackBytes bounds the stack area for one C call. The words are copied
+// onto the system stack (g0) the call runs on, which is the OS thread's
+// stack: 512 KiB for a secondary thread on macOS, 8 MiB by default on Linux,
+// 2 MiB reserved on Windows. libffi has no bound (it uses alloca); 64 KiB, as
+// on amd64, leaves that stack to the callee, and no real C signature comes
+// close.
+const maxStackBytes = 64 << 10
 
 // locKind says where an argument is passed.
 type locKind uint8
@@ -119,6 +123,19 @@ func layoutArgs(cif *types.CallInterface, goos string) ([]argLoc, uintptr, error
 		locs[i] = loc
 	}
 	return locs, p.stack.Bytes(), nil
+}
+
+// stackBytes returns the stack space the arguments of cif need on goos,
+// without keeping their locations. No argument takes more than 16 bytes of
+// stack (a larger composite is passed by reference), so the sum can't wrap.
+func stackBytes(cif *types.CallInterface, goos string) (uintptr, error) {
+	p := newArgPlacer(cif, goos)
+	for i := range cif.ArgTypes {
+		if _, err := p.next(i); err != nil {
+			return 0, err
+		}
+	}
+	return p.stack.Bytes(), nil
 }
 
 // argPlacer gives the locations of the arguments of cif one at a time, in
