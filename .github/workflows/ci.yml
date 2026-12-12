@@ -690,7 +690,7 @@ jobs:
             "golang:${{ matrix.go == 'stable' && 'alpine' || format('{0}-alpine', matrix.go) }}" \
             sh -c 'set -o pipefail; apk add -q gcc musl-dev &&
               go test -count=1 -run TestABIConformance -v ./ffi | tee /tmp/abi.out &&
-              { [ "$(go env GOARCH)" != amd64 ] || grep -q -- "--- PASS: TestABIConformance_Generated" /tmp/abi.out; }'
+              grep -q -- "--- PASS: TestABIConformance_Generated" /tmp/abi.out'
 
   benchmarks:
     name: Benchmarks
