@@ -22,29 +22,29 @@ func TestSysV_PaddingEightbyteTakesNoRegister(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		t    *types.TypeDescriptor
+		td   *types.TypeDescriptor
 		sse  bool
 		ret  int
 	}{
 		{"aligned(16) {double}", aligned16(types.DoubleTypeDescriptor), true, types.ReturnInXMM64},
 		{"aligned(16) {uint16_t}", aligned16(types.UInt16TypeDescriptor), false, types.ReturnInt64},
-		{"aligned(16) {float, float}", aligned16(&types.TypeDescriptor{Kind: types.FloatType, Size: 8}), true, types.ReturnInXMM64},
+		{"aligned(16) {float v[2]}", aligned16(&types.TypeDescriptor{Kind: types.FloatType, Size: 8}), true, types.ReturnInXMM64},
 	}
 	for _, tt := range tests {
-		sse, n, memory := sysvClasses(tt.t)
+		sse, n, memory := sysvClasses(tt.td)
 		if memory || n != 1 || sse[0] != tt.sse {
 			t.Errorf("%s: sysvClasses = n %d sse %v memory %v, want n 1 sse %v", tt.name, n, sse[0], memory, tt.sse)
 		}
-		c := classifyArgumentAMD64(tt.t, types.DefaultCall)
+		c := classifyArgumentAMD64(tt.td, types.DefaultCall)
 		if c.GPRCount+c.SSECount != 1 {
 			t.Errorf("%s: classifyArgumentAMD64 = %+v, want one register", tt.name, c)
 		}
-		if got := classifyReturnAMD64(tt.t, types.DefaultCall); got != tt.ret {
+		if got := classifyReturnAMD64(tt.td, types.DefaultCall); got != tt.ret {
 			t.Errorf("%s: classifyReturnAMD64 = %d, want %d", tt.name, got, tt.ret)
 		}
 		// The next argument takes the register after the struct's one.
 		var a SysVAllocator
-		a.place(tt.t)
+		a.place(tt.td)
 		if p := a.place(types.SInt64TypeDescriptor); p.onStack || (tt.sse && p.reg[0] != 0) || (!tt.sse && p.reg[0] != 1) {
 			t.Errorf("%s: the next int64 goes to %+v", tt.name, p)
 		}
