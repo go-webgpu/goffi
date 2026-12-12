@@ -6,6 +6,7 @@
 package ffi
 
 import (
+	"errors"
 	"reflect"
 	"runtime"
 	"unsafe"
@@ -42,7 +43,7 @@ func NewClosure(cif *types.CallInterface, fn ClosureFunc) (uintptr, error) {
 		return 0, &InvalidCallInterfaceError{Field: "fn", Reason: "closure function is nil", Index: -1}
 	}
 	if cif.Convention != types.UnixCallingConvention {
-		return 0, &CallingConventionError{Convention: int(cif.Convention), Platform: runtime.GOOS + "/arm64",
+		return 0, &CallingConventionError{Convention: int(cif.Convention), Platform: runtime.GOOS + "/" + runtime.GOARCH,
 			Reason: "closures use the AAPCS64 convention"}
 	}
 	p := archarm64.NewArgPlacer(cif, runtime.GOOS)
@@ -58,7 +59,7 @@ func NewClosure(cif *types.CallInterface, fn ClosureFunc) (uintptr, error) {
 	callbacks.mu.Lock()
 	defer callbacks.mu.Unlock()
 	if callbacks.count >= maxCallbacks {
-		return 0, &InvalidCallInterfaceError{Field: "cif", Reason: "callback limit reached (2000 callbacks maximum)", Index: -1}
+		return 0, ErrCallbackLimit
 	}
 	idx := callbacks.count
 	callbacks.closures[idx] = &closure{cif: *cif, fn: fn}
@@ -83,6 +84,8 @@ func closureWrap(a *callbackArgs, c *closure) {
 		// The function writes the result straight to the caller's buffer.
 		ret = *(*unsafe.Pointer)(unsafe.Pointer(&a.sret)) // go.dev/issue/58625
 	} else {
+		// 32 bytes holds the largest result that comes back in registers,
+		// an HFA of four doubles; anything larger uses the caller's buffer.
 		ret = alignedBuf(32, 16)
 	}
 
@@ -157,8 +160,8 @@ func checkCallbackStruct(t reflect.Type) {
 	if t.Size() == 0 {
 		panic("ffi: unsupported callback struct: empty struct")
 	}
-	if _, err := descriptorOf(t); err != "" {
-		panic("ffi: unsupported callback struct " + t.String() + ": " + err)
+	if _, err := descriptorOf(t); err != nil {
+		panic("ffi: unsupported callback struct " + t.String() + ": " + err.Error())
 	}
 }
 
@@ -166,38 +169,38 @@ func checkCallbackStruct(t reflect.Type) {
 // size and alignment, which are C's for these kinds; an array field becomes
 // one member per element, as C classifies them; zero-size fields
 // (structs.HostLayout, padding of length 0) are left out.
-func descriptorOf(t reflect.Type) (*types.TypeDescriptor, string) {
+func descriptorOf(t reflect.Type) (*types.TypeDescriptor, error) {
 	switch t.Kind() {
 	case reflect.Bool, reflect.Uint8:
-		return types.UInt8TypeDescriptor, ""
+		return types.UInt8TypeDescriptor, nil
 	case reflect.Int8:
-		return types.SInt8TypeDescriptor, ""
+		return types.SInt8TypeDescriptor, nil
 	case reflect.Int16:
-		return types.SInt16TypeDescriptor, ""
+		return types.SInt16TypeDescriptor, nil
 	case reflect.Uint16:
-		return types.UInt16TypeDescriptor, ""
+		return types.UInt16TypeDescriptor, nil
 	case reflect.Int32:
-		return types.SInt32TypeDescriptor, ""
+		return types.SInt32TypeDescriptor, nil
 	case reflect.Uint32:
-		return types.UInt32TypeDescriptor, ""
+		return types.UInt32TypeDescriptor, nil
 	case reflect.Int, reflect.Int64:
-		return types.SInt64TypeDescriptor, ""
+		return types.SInt64TypeDescriptor, nil
 	case reflect.Uint, reflect.Uint64, reflect.Uintptr:
-		return types.UInt64TypeDescriptor, ""
+		return types.UInt64TypeDescriptor, nil
 	case reflect.Float32:
-		return types.FloatTypeDescriptor, ""
+		return types.FloatTypeDescriptor, nil
 	case reflect.Float64:
-		return types.DoubleTypeDescriptor, ""
+		return types.DoubleTypeDescriptor, nil
 	case reflect.Pointer, reflect.UnsafePointer:
-		return types.PointerTypeDescriptor, ""
+		return types.PointerTypeDescriptor, nil
 	case reflect.Struct, reflect.Array:
 		d := &types.TypeDescriptor{Kind: types.StructType, Size: t.Size(), Alignment: uintptr(t.Align())}
-		add := func(ft reflect.Type) string {
+		add := func(ft reflect.Type) error {
 			if ft.Size() == 0 {
-				return ""
+				return nil
 			}
 			m, err := descriptorOf(ft)
-			if err != "" {
+			if err != nil {
 				return err
 			}
 			if ft.Kind() == reflect.Array {
@@ -206,24 +209,24 @@ func descriptorOf(t reflect.Type) (*types.TypeDescriptor, string) {
 			} else {
 				d.Members = append(d.Members, m)
 			}
-			return ""
+			return nil
 		}
 		if t.Kind() == reflect.Array {
 			for range t.Len() {
-				if err := add(t.Elem()); err != "" {
+				if err := add(t.Elem()); err != nil {
 					return nil, err
 				}
 			}
-			return d, ""
+			return d, nil
 		}
 		for i := range t.NumField() {
-			if err := add(t.Field(i).Type); err != "" {
+			if err := add(t.Field(i).Type); err != nil {
 				return nil, err
 			}
 		}
-		return d, ""
+		return d, nil
 	default:
-		return nil, "field of kind " + t.Kind().String()
+		return nil, errors.New("field of kind " + t.Kind().String())
 	}
 }
 

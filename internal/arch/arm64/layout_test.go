@@ -414,3 +414,74 @@ func TestExecuteStackOverflowIsAnError(t *testing.T) {
 		t.Errorf("Execute with 64 bytes of stack arguments: err = %v, want the 64-byte stack error", err)
 	}
 }
+
+func TestReturnLayout(t *testing.T) {
+	d := types.DoubleTypeDescriptor
+	tests := []struct {
+		name     string
+		t        *types.TypeDescriptor
+		hfaCount int
+		elem     uintptr
+		inMemory bool
+	}{
+		{"int64", types.SInt64TypeDescriptor, 0, 0, false},
+		{"three floats", structTD(types.FloatTypeDescriptor, types.FloatTypeDescriptor, types.FloatTypeDescriptor), 3, 4, false},
+		{"four doubles", structTD(d, d, d, d), 4, 8, false},
+		{"{int64, int64}", structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor), 0, 0, false},
+		{"24 bytes", structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor, types.SInt64TypeDescriptor), 0, 0, true},
+		{"five doubles", structTD(d, d, d, d, d), 0, 0, true},
+	}
+	for _, tt := range tests {
+		n, elem, inMemory := ReturnLayout(tt.t)
+		if n != tt.hfaCount || elem != tt.elem || inMemory != tt.inMemory {
+			t.Errorf("%s: ReturnLayout = (%d, %d, %v), want (%d, %d, %v)",
+				tt.name, n, elem, inMemory, tt.hfaCount, tt.elem, tt.inMemory)
+		}
+	}
+}
+
+// ArgPlacer gives callbacks the locations the call path uses.
+func TestArgPlacerMatchesLayout(t *testing.T) {
+	hfa3 := structTD(types.FloatTypeDescriptor, types.FloatTypeDescriptor, types.FloatTypeDescriptor)
+	s24 := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
+	args := append([]*types.TypeDescriptor{types.SInt64TypeDescriptor, hfa3, s24},
+		repeatTD(types.DoubleTypeDescriptor, 8)...)
+	for _, goos := range []string{"linux", "darwin"} {
+		cif := &types.CallInterface{ArgTypes: args, ArgCount: len(args)}
+		locs, _, err := layoutArgs(cif, goos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := NewArgPlacer(cif, goos)
+		var sawFPR, sawStack, sawByRef bool
+		for i, want := range locs {
+			got, err := p.Next(i)
+			if err != nil {
+				t.Fatalf("%s: Next(%d): %v", goos, i, err)
+			}
+			if got.InGPR != (want.kind == locGPR) || got.InFPR != (want.kind == locFPR) ||
+				got.Reg != want.reg || got.NRegs != want.nregs || got.Elem != want.elem ||
+				got.Offset != want.offset || got.ByRef != want.byRef {
+				t.Errorf("%s: argument %d: Next = %+v, layoutArgs = %+v", goos, i, got, want)
+			}
+			sawFPR = sawFPR || (got.InFPR && got.Elem == 4)
+			sawStack = sawStack || (!got.InGPR && !got.InFPR)
+			sawByRef = sawByRef || got.ByRef
+		}
+		if !sawFPR || !sawStack || !sawByRef {
+			t.Errorf("%s: the signature no longer covers an HFA, a stack argument and a pointer to a copy", goos)
+		}
+	}
+
+	// A Windows variadic argument split between X7 and the stack has no
+	// ArgLocation.
+	pair := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
+	split := append(repeatTD(types.SInt64TypeDescriptor, 7), pair)
+	p := NewArgPlacer(&types.CallInterface{ArgTypes: split, ArgCount: len(split), FixedArgCount: 1}, "windows")
+	for i := range split {
+		_, err := p.Next(i)
+		if (err != nil) != (i == 7) {
+			t.Errorf("windows variadic: Next(%d) error = %v", i, err)
+		}
+	}
+}

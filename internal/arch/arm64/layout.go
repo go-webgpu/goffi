@@ -255,7 +255,9 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 	}
 }
 
-// ArgLocation says where one argument is, for a callback that decodes it.
+// ArgLocation says where one argument is, for a callback that decodes it. An
+// argument split between X7 and the stack, which only Windows variadic calls
+// have, has no ArgLocation: Next returns an error for it.
 type ArgLocation struct {
 	InGPR, InFPR bool    // in X registers Reg.., or in V registers Reg.., else on the stack
 	Reg, NRegs   int     // first register and how many
@@ -280,15 +282,18 @@ func (a *ArgPlacer) Next(i int) (ArgLocation, error) {
 	if err != nil {
 		return ArgLocation{}, err
 	}
+	if l.kind == locSplit {
+		return ArgLocation{}, fmt.Errorf("goffi: argument %d is split between X7 and the stack", i)
+	}
 	return ArgLocation{InGPR: l.kind == locGPR, InFPR: l.kind == locFPR, Reg: l.reg, NRegs: l.nregs,
 		Elem: l.elem, Offset: l.offset, ByRef: l.byRef}, nil
 }
 
 // ReturnLayout says how a result of type t comes back (AAPCS64 §6.9): an HFA
-// of hfa elements of elem bytes in V0.., a struct over 16 bytes through the
+// of hfaCount elements of elem bytes in V0.., a struct over 16 bytes through the
 // buffer whose address the caller passes in X8 (inMemory), and anything
 // else in X0 and X1, or V0 for a float or double.
-func ReturnLayout(t *types.TypeDescriptor) (hfa int, elem uintptr, inMemory bool) {
+func ReturnLayout(t *types.TypeDescriptor) (hfaCount int, elem uintptr, inMemory bool) {
 	if t.Kind != types.StructType {
 		return 0, 0, false
 	}
