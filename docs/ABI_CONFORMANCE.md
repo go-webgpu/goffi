@@ -26,7 +26,7 @@ A failure prints the seed and case that reproduce it; `GOFFI_ABI_KEEP=<dir>` kee
 
 `internal/libffitest` checks goffi against libffi instead of a compiler, with no compile step, so it runs as a Go fuzz test. Each case builds one signature as a goffi descriptor and as a libffi type, and goffi calls a libffi closure of it:
 
-- **Layout:** goffi's struct size, alignment and member offsets against libffi's.
+- **Layout:** goffi's struct size and alignment against libffi's.
 - **Calls:** the closure records the arguments as libffi decodes them, and returns a byte pattern. The test compares both, skipping padding. Variadic calls are included.
 
 libffi lays out every struct at natural alignment, so packed and `aligned(16)` structs stay with the compiler test above. The libffi closure doesn't call back into goffi, so callbacks aren't covered here either.
@@ -45,13 +45,14 @@ CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runner
 | Platform | In CI | Compilers |
 |---|---|---|
 | Linux amd64 | yes | gcc, clang |
-| Linux arm64 | yes | gcc |
-| macOS amd64, arm64 | yes | Apple clang |
-| Windows amd64 | yes | clang or gcc from the runner |
-| Windows arm64 | yes, with clang from MSYS2 CLANGARM64 | clang |
-| FreeBSD amd64, arm64 | yes (VM; arm64 under QEMU, Go stable only) | cc (clang) |
+| Linux arm64 | with #149 | gcc |
+| macOS amd64, arm64 | with #150 | Apple clang |
+| Windows amd64 | with #151 | clang or gcc from the runner |
+| Windows arm64 | with #151, with clang from MSYS2 CLANGARM64 | clang |
+| FreeBSD amd64, arm64 | yes (VM; arm64 on FreeBSD 15.1 under QEMU, Go stable only) | cc (clang) |
 | NetBSD amd64, arm64 | yes (VM; arm64 under QEMU, Go stable only) | cc (gcc) |
-| Linux amd64 and arm64, musl | yes (Alpine) | gcc |
+| Linux amd64, musl | yes (Alpine) | gcc |
+| Linux arm64, musl | with #149 (Alpine) | gcc |
 | Android arm64 | built only: no arm64 Android runner | — |
 
 ## What goffi supports
@@ -70,7 +71,7 @@ CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runner
 | Callbacks returning a struct | | **not supported**: `NewCallback` panics |
 | `long double`, `_Complex`, `__int128`, unions | no descriptor | **not supported** |
 
-goffi rejects a descriptor that no C type has, with an error rather than a crash: a `nil` or `void` argument, an invalid kind, a size that isn't its kind's or a multiple of it, a struct smaller than its members, an alignment that isn't a power of two, and structs that contain themselves or nest more than 256 deep.
+goffi rejects a descriptor that no C type has, with an error rather than a crash: a `nil` or `void` argument, an invalid kind, a size that isn't its kind's or a multiple of it, a struct smaller than its members, an alignment that isn't a power of two, and (with #147) structs that contain themselves or nest more than 256 deep.
 
 ### Limits
 

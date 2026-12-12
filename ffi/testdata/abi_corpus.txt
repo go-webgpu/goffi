@@ -10,11 +10,11 @@
 1 197 struct s974 f197(void * a0, float a1, struct s975 a2, uint8_t *out)
 
 # A natural struct inside a packed one, read as packed: its members moved
-# and the struct went to memory (0d2e5b3).
+# and the struct went to memory (#130).
 5 451 int32_t f451(uint8_t a0, struct s2267 a1, struct s2269 a2, uint8_t *out)
 
 # An eightbyte of padding only, in struct __attribute__((aligned(16))),
-# took a register of its own (51e7dbc).
+# took a register of its own (#145).
 1 77 struct s387 f77(struct s388 a0, uint8_t *out)
 
 # The same with aligned(16) { float } among other structs; on arm64 that
@@ -39,5 +39,6 @@
 1 17 struct s114 f17(uint8_t *out, uint16_t a0, ... struct s117 a1 double a2 int64_t a3 void * a4)
 
 # Windows arm64: a variadic struct that starts in X7 and ends on the
-# stack (#158).
-1 252 struct s1246 f252(uint8_t *out, double a0, struct s1250 a1, ... double a2 struct s1251 a3 int64_t a4 struct s1252 a5 struct s1253 a6)
+# stack (#158). No argument after the "..." is aligned to more than 8, so
+# MSVC's va_arg and clang's agree on where they are.
+2 369 float f369(uint8_t *out, _Bool a0, ... uint32_t a1 struct s1736 a2 int32_t a3 uint64_t a4 struct s1737 a5 struct s1738 a6)

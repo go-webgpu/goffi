@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Andrey Kolkov and GoGPU Contributors
+
+//go:build (linux || darwin || freebsd || netbsd) && amd64
+
+package ffi
+
+import (
+	"bytes"
+	"encoding/binary"
+	"math"
+	"testing"
+	"unsafe"
+
+	"github.com/go-webgpu/goffi/types"
+)
+
+// aligned(16) structs whose second eightbyte is padding go in one register,
+// and the next arguments take the registers after it (testdata/structtest.c).
+func TestPaddingEightbyte_E2E(t *testing.T) {
+	requireStructLib(t)
+	aligned16 := func(m *types.TypeDescriptor) *types.TypeDescriptor {
+		return &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16, Members: []*types.TypeDescriptor{m}}
+	}
+	padD, padU16 := aligned16(types.DoubleTypeDescriptor), aligned16(types.UInt16TypeDescriptor)
+	sym := func(name string) unsafe.Pointer {
+		t.Helper()
+		fn, err := GetSymbol(structTestLib, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fn
+	}
+	call := func(name string, ret *types.TypeDescriptor, rvalue unsafe.Pointer, argTypes []*types.TypeDescriptor, args ...unsafe.Pointer) {
+		t.Helper()
+		var cif types.CallInterface
+		if err := PrepareCallInterface(&cif, types.DefaultCall, ret, argTypes); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := CallFunction(&cif, sym(name), rvalue, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, y := int64(2), 3.0
+
+	var s [16]byte
+	binary.LittleEndian.PutUint64(s[:], math.Float64bits(1.5))
+	var d float64
+	call("pad_take_d", types.DoubleTypeDescriptor, unsafe.Pointer(&d),
+		[]*types.TypeDescriptor{padD, types.SInt64TypeDescriptor, types.DoubleTypeDescriptor},
+		unsafe.Pointer(&s[0]), unsafe.Pointer(&x), unsafe.Pointer(&y))
+	if d != 1.5+20+300 {
+		t.Errorf("pad_take_d({1.5}, 2, 3) = %v, want 321.5", d)
+	}
+
+	s = [16]byte{}
+	binary.LittleEndian.PutUint16(s[:], 0xBEEF)
+	var n int64
+	call("pad_take_u16", types.SInt64TypeDescriptor, unsafe.Pointer(&n),
+		[]*types.TypeDescriptor{padU16, types.SInt64TypeDescriptor, types.DoubleTypeDescriptor},
+		unsafe.Pointer(&s[0]), unsafe.Pointer(&x), unsafe.Pointer(&y))
+	if n != 0xBEEF+200000+30 {
+		t.Errorf("pad_take_u16({0xBEEF}, 2, 3) = %d, want %d", n, 0xBEEF+200000+30)
+	}
+
+	// The result fills the first eightbyte; the padding is left alone.
+	untouched := bytes.Repeat([]byte{0xEE}, 8)
+	out := [16]byte(bytes.Repeat([]byte{0xEE}, 16))
+	v := 2.25
+	call("pad_ret_d", padD, unsafe.Pointer(&out[0]), []*types.TypeDescriptor{types.DoubleTypeDescriptor}, unsafe.Pointer(&v))
+	if got := math.Float64frombits(binary.LittleEndian.Uint64(out[:8])); got != 2.25 || !bytes.Equal(out[8:], untouched) {
+		t.Errorf("pad_ret_d(2.25) = %x, want 2.25 then untouched padding", out)
+	}
+
+	out = [16]byte(bytes.Repeat([]byte{0xEE}, 16))
+	u := uint16(0x1234)
+	call("pad_ret_u16", padU16, unsafe.Pointer(&out[0]), []*types.TypeDescriptor{types.UInt16TypeDescriptor}, unsafe.Pointer(&u))
+	if got := binary.LittleEndian.Uint16(out[:2]); got != 0x1234 || !bytes.Equal(out[8:], untouched) {
+		t.Errorf("pad_ret_u16(0x1234) = %x, want 0x1234 then untouched padding", out)
+	}
+}

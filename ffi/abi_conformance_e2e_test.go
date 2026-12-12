@@ -37,8 +37,10 @@ import (
 // Each C compiler found for this architecture ($CC, gcc, clang, cc; the
 // same compiler under two names runs once) builds the same source. The calls
 // run in a child process, so a case that crashes is reported and the rest
-// still run. A signature over a documented platform limit
-// (ErrTooManyArguments) counts as unsupported, not as a failure.
+// still run. A signature goffi refuses for a documented reason counts as
+// unsupported, not as a failure: one over a platform limit
+// (ErrTooManyArguments), or a callback signature NewCallback refuses
+// (errABIUnsupported).
 //
 // The "corpus" subtest also runs every case in testdata/abi_corpus.txt:
 // cases that once failed, kept so they keep being checked whatever the seed.
@@ -396,7 +398,7 @@ func abiCheckCalls(t *testing.T, cc, so string, seed uint64, n int, cases []genC
 		t.Errorf("seed %d case %d: %s\n\t%s", seed, id, byID[id].prototype(), failed[id])
 	}
 
-	// By feature: the start of a compliance table.
+	// By feature: the start of a conformance table.
 	type tally struct{ n, bad, unsup int }
 	byFeature := map[string]*tally{}
 	for _, c := range cases {
@@ -430,8 +432,9 @@ func abiCheckCalls(t *testing.T, cc, so string, seed uint64, n int, cases []genC
 	t.Log(b.String())
 
 	// GOFFI_ABI_REPORT=<file> appends the same table in Markdown, for
-	// docs/ABI_CONFORMANCE.md.
-	if path := os.Getenv("GOFFI_ABI_REPORT"); path != "" {
+	// docs/ABI_CONFORMANCE.md: for a whole seed's cases, not for each corpus
+	// case, which runs alone.
+	if path := os.Getenv("GOFFI_ABI_REPORT"); path != "" && len(cases) == n {
 		v, _ := exec.Command(cc, "--version").Output()
 		var m strings.Builder
 		fmt.Fprintf(&m, "\n#### %s/%s, %s\n\nSeed %d, %d functions: %d fail, %d unsupported.\n\n",
