@@ -27,9 +27,9 @@ here that disagrees with reality breaks the build.
 | Windows  | amd64   | `full`    | Win64            | v0.1.0 | Runtime tested         |
 | Windows  | arm64   | `full`    | AAPCS64          | v0.5.0 | Runtime tested         |
 | FreeBSD  | amd64   | `full`    | System V         | v0.5.0 | Runtime tested (VM)    |
-| FreeBSD  | arm64   | `full`    | AAPCS64          | v0.5.3 | Cross-compile verified |
+| FreeBSD  | arm64   | `full`    | AAPCS64          | v0.5.3 | Runtime tested (VM, QEMU) |
 | NetBSD   | amd64   | `full`    | System V         | unreleased | Runtime tested (VM) |
-| NetBSD   | arm64   | `full`    | AAPCS64          | unreleased | Cross-compile verified |
+| NetBSD   | arm64   | `full`    | AAPCS64          | unreleased | Runtime tested (VM, QEMU) |
 | Android  | arm64   | `nocb`    | AAPCS64 (Bionic) | v0.6.1 | Guarded preview (API 29+) |
 | Windows  | 386     | `load`    | —                | —      | Build verified (loader only) |
 | Linux    | 386     | `pending` | cdecl            | —      | Tracked as pending     |
