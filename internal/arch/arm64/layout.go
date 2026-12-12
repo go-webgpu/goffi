@@ -57,6 +57,9 @@ import (
 // maxStackArgs 8-byte words.
 const maxStackBytes = maxStackArgs * 8
 
+// nRegs is the number of argument registers of each kind: X0-X7 and V0-V7.
+const nRegs = 8
+
 // locKind says where an argument is passed.
 type locKind uint8
 
@@ -70,10 +73,10 @@ const (
 // argLoc describes where one argument goes.
 type argLoc struct {
 	kind   locKind
-	reg    int     // first register (locGPR, locFPR)
-	nregs  int     // registers used (locGPR, locFPR)
+	reg    int     // first register (locGPR, locFPR, locSplit)
+	nregs  int     // registers used (locGPR, locFPR, locSplit)
 	elem   uintptr // locFPR: size of one element, 4 (float) or 8 (double)
-	offset uintptr // locStack: offset from the stack pointer at the call
+	offset uintptr // locStack, locSplit: offset from the stack pointer at the call
 	size   uintptr // bytes of the value (or 8 for a pointer to a copy)
 	byRef  bool    // a composite > 16 bytes: a pointer to a copy is passed
 	widen  bool    // locStack integer: store sign/zero-extended to 8 bytes
@@ -93,8 +96,8 @@ func NewStackAllocator(goos string) StackAllocator {
 	return StackAllocator{apple: isAppleOS(goos)}
 }
 
-// Alloc reserves size bytes for an argument with the given natural alignment
-// and returns its offset from the stack pointer at the call.
+// Alloc reserves size bytes for an argument with the given alignment and
+// returns its offset from the stack pointer at the call.
 func (s *StackAllocator) Alloc(align, size uintptr) uintptr {
 	if align == 0 {
 		align = 1
@@ -160,8 +163,6 @@ func (p *argPlacer) toStack(align, size uintptr) argLoc {
 // next returns the location of argument i. It is called for i = 0, 1, ...
 // in turn.
 func (p *argPlacer) next(i int) (argLoc, error) {
-	const nRegs = 8 // X0-X7 and V0-V7
-
 	t := p.cif.ArgTypes[i]
 	if t == nil {
 		return argLoc{}, fmt.Errorf("goffi: argument %d has no type", i)
@@ -259,7 +260,7 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 // stack. A composite larger than 16 bytes is a pointer to a copy; a smaller
 // one aligned to more than 8 bytes starts at a 16-byte boundary.
 func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size, align uintptr) (argLoc, error) {
-	const regBytes = 8 * 8
+	const regBytes = nRegs * 8
 	var loc argLoc
 	switch t.Kind {
 	case types.FloatType, types.DoubleType, types.IntType, types.SInt8Type, types.UInt8Type,
@@ -277,9 +278,9 @@ func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size, al
 	}
 	slot := alignOffset(loc.size, 8)
 	off := uintptr(p.ngrn) * 8 // the area is contiguous: the stack starts once ngrn is 8
-	slotAlign := uintptr(8)
+	stackAlign := uintptr(8)
 	if t.Kind == types.StructType && !loc.byRef && align > 8 {
-		slotAlign = 16
+		stackAlign = 16
 		if off < regBytes {
 			off = alignOffset(off, 16)
 			p.ngrn = int(off / 8)
@@ -291,12 +292,14 @@ func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size, al
 		loc.widen = false
 		p.ngrn += loc.nregs
 	case off >= regBytes:
-		loc.kind, loc.offset = locStack, p.stack.Alloc(slotAlign, loc.size)
+		loc.kind, loc.offset = locStack, p.stack.Alloc(stackAlign, loc.size)
 	default:
+		// Arguments fill X0-X7 before the stack, so the rest of a split
+		// composite starts at [sp].
 		loc.kind, loc.reg, loc.nregs = locSplit, p.ngrn, int((regBytes-off)/8)
 		loc.offset = p.stack.Alloc(8, slot-(regBytes-off))
 		loc.widen = false
-		p.ngrn = 8
+		p.ngrn = nRegs
 	}
 	return loc, nil
 }
