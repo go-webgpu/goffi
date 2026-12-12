@@ -30,6 +30,13 @@ var scalarDesc = [NumScalars]*types.TypeDescriptor{
 	types.PointerTypeDescriptor,
 }
 
+// Indices into scalarDesc that the variadic promotions use.
+const (
+	scalarInt32  = 5
+	scalarFloat  = 8
+	scalarDouble = 9
+)
+
 var scalarName = [NumScalars]string{
 	"uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t",
 	"uint64_t", "int64_t", "float", "double", "void *",
@@ -83,7 +90,7 @@ func cName(t *Type) string {
 	return "struct{" + strings.Join(s, "; ") + "}"
 }
 
-// leaves are the byte ranges of a type that hold data, not padding.
+// leaf is a byte range of a type that holds data, not padding.
 type leaf struct{ off, size uintptr }
 
 func leaves(t *Type, base uintptr) ([]leaf, error) {
@@ -143,10 +150,10 @@ func runCase(data []byte) (sig string, problem string) {
 			// The default argument promotions: no float or narrow
 			// integer reaches a variadic parameter.
 			switch k := a.lf.ScalarKind(); {
-			case k <= 5:
-				a = node{Scalar(5), scalarDesc[5]}
-			case k == 8:
-				a = node{Scalar(9), scalarDesc[9]}
+			case k <= scalarInt32:
+				a = node{Scalar(scalarInt32), scalarDesc[scalarInt32]}
+			case k == scalarFloat:
+				a = node{Scalar(scalarDouble), scalarDesc[scalarDouble]}
 			}
 		}
 		args = append(args, a)
@@ -188,7 +195,7 @@ func runCase(data []byte) (sig string, problem string) {
 
 	fn, err := NewFunc(nfixed, lfRet, lfArgs)
 	if err != nil {
-		return sig, errSkip + err.Error()
+		return sig, skipPrefix + err.Error()
 	}
 	defer fn.Free()
 
@@ -201,7 +208,7 @@ func runCase(data []byte) (sig string, problem string) {
 	if errors.Is(err, ffi.ErrTooManyArguments) {
 		// A documented platform limit (arm64 takes 56 bytes of stack
 		// arguments), not a disagreement with libffi.
-		return sig, errLimit + err.Error()
+		return sig, limitPrefix + err.Error()
 	}
 	if err != nil {
 		return sig, "goffi rejects it: " + err.Error()
@@ -280,11 +287,11 @@ func runCase(data []byte) (sig string, problem string) {
 	return sig, strings.Join(errs, "; ")
 }
 
-// errSkip starts the problem of a signature libffi itself refuses, and
-// errLimit that of one past goffi's documented stack limit for arguments.
+// skipPrefix starts the problem of a signature libffi itself refuses, and
+// limitPrefix that of one past goffi's documented stack limit for arguments.
 const (
-	errSkip  = "skip: "
-	errLimit = "limit: "
+	skipPrefix  = "skip: "
+	limitPrefix = "limit: "
 )
 
 // tamper makes every case with an argument wrong on purpose, to check
@@ -304,7 +311,7 @@ func FuzzLibffi(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		sig, p := runCase(data)
-		if strings.HasPrefix(p, errSkip) || strings.HasPrefix(p, errLimit) {
+		if strings.HasPrefix(p, skipPrefix) || strings.HasPrefix(p, limitPrefix) {
 			t.Skip(p)
 		}
 		if p != "" {
@@ -318,7 +325,10 @@ func FuzzLibffi(f *testing.F) {
 func TestLibffiRandom(t *testing.T) {
 	n := 2000
 	if s := os.Getenv("GOFFI_LIBFFI_CASES"); s != "" {
-		n, _ = strconv.Atoi(s)
+		var err error
+		if n, err = strconv.Atoi(s); err != nil || n < 1 {
+			t.Fatalf("GOFFI_LIBFFI_CASES=%q: want a positive number", s)
+		}
 	}
 	rng := rand.New(rand.NewPCG(1, 3))
 	fails, skips, limits, nstruct, nvar := 0, 0, 0, 0, 0
@@ -334,14 +344,14 @@ func TestLibffiRandom(t *testing.T) {
 		if strings.Contains(sig, "...") {
 			nvar++
 		}
-		if strings.HasPrefix(p, errSkip) {
+		if strings.HasPrefix(p, skipPrefix) {
 			skips++
 			if skips <= 3 {
 				t.Logf("case %d: %s: %s", i, sig, p)
 			}
 			continue
 		}
-		if strings.HasPrefix(p, errLimit) {
+		if strings.HasPrefix(p, limitPrefix) {
 			limits++
 			continue
 		}
@@ -354,4 +364,28 @@ func TestLibffiRandom(t *testing.T) {
 	}
 	t.Logf("%d cases (%d with structs, %d variadic), %d fail, %d refused by libffi, %d past goffi's stack limit",
 		n, nstruct, nvar, fails, skips, limits)
+}
+
+// TestLibffiTamperCaught checks the comparison itself: with tamper on, every
+// case with an argument has one wrong, and some must be reported.
+func TestLibffiTamperCaught(t *testing.T) {
+	saved := tamper
+	tamper = true
+	defer func() { tamper = saved }()
+	rng := rand.New(rand.NewPCG(1, 3))
+	caught := 0
+	for range 50 {
+		b := make([]byte, 96)
+		for k := range b {
+			b[k] = byte(rng.Uint32())
+		}
+		_, p := runCase(b)
+		if p != "" && !strings.HasPrefix(p, skipPrefix) && !strings.HasPrefix(p, limitPrefix) {
+			caught++
+		}
+	}
+	if caught == 0 {
+		t.Fatal("50 cases with a wrong argument, none reported")
+	}
+	t.Logf("%d of 50 tampered cases reported", caught)
 }
