@@ -21,7 +21,7 @@ import (
 // 1, 2, 4 and 8 byte structs in registers; any other size is returned through
 // a hidden result pointer and passed as a pointer to a caller-owned copy.
 // System V amd64 and AAPCS64 use registers up to 16 bytes and memory above.
-var structSizes = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 32}
+var structSizes = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 24, 32, 600}
 
 func bytesStruct(n int) *types.TypeDescriptor {
 	members := make([]*types.TypeDescriptor, n)
