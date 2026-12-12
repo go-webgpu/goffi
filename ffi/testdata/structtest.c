@@ -469,7 +469,8 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     *out = v;
 }
 
-// Called by the constructor of testdata/ctorhook.c, which finds it through
-// dlsym(RTLD_DEFAULT): ffi.LoadLibrary opens this library RTLD_GLOBAL. The
-// test stores a goffi callback here before loading ctorhook.
+// Called by the constructor of testdata/ctorhook.c and by the ifunc resolver
+// of testdata/ifunchook.c, which find it through dlsym(RTLD_DEFAULT):
+// ffi.LoadLibrary opens this library RTLD_GLOBAL. The test stores a goffi
+// callback here before loading them.
 void (*goffi_ctor_hook)(void);

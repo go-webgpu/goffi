@@ -17,7 +17,8 @@ var escapeSink struct {
 // side writes its result through that pointer when dlopen returns, and a
 // library constructor that calls back into Go (a goffi callback) can grow
 // and move the goroutine stack in between: dlopen would then write the
-// handle into freed stack memory. Heap memory does not move.
+// handle into freed stack memory. dlsym runs GNU ifunc resolvers, which can
+// call back into Go the same way. Heap memory does not move.
 //
 // Anything the block points to (the C string) escapes with it.
 func escape[T any](p *T) *T {

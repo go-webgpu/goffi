@@ -41,9 +41,9 @@ func buildHookLib(t *testing.T, src string) string {
 	return so
 }
 
-// hookCopyLib copies a library to a new path, so that dlopen treats it as a
+// copyLibrary copies a library to a new path, so that dlopen treats it as a
 // new object and runs its constructor again.
-func hookCopyLib(t *testing.T, src string, i int) string {
+func copyLibrary(t *testing.T, src string, i int) string {
 	t.Helper()
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -56,7 +56,10 @@ func hookCopyLib(t *testing.T, src string, i int) string {
 	return dst
 }
 
-func hookSetHook(t *testing.T, fn func()) {
+// setCtorHook stores a goffi callback of fn in goffi_ctor_hook, which the
+// test libraries' constructors and ifunc resolvers call, and clears it when
+// the test ends.
+func setCtorHook(t *testing.T, fn func()) {
 	t.Helper()
 	hookVar, err := GetSymbol(structTestLib, "goffi_ctor_hook")
 	if err != nil {
@@ -66,8 +69,8 @@ func hookSetHook(t *testing.T, fn func()) {
 	t.Cleanup(func() { *(*uintptr)(hookVar) = 0 })
 }
 
-// hookOnFreshGoroutine runs fn on a new goroutine (small stack).
-func hookOnFreshGoroutine(fn func() error) error {
+// onFreshGoroutine runs fn on a new goroutine (small stack).
+func onFreshGoroutine(fn func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
 	return <-done
@@ -77,12 +80,12 @@ func hookOnFreshGoroutine(fn func() error) error {
 func TestLoadLibrary_ConstructorGrowsStackMassively(t *testing.T) {
 	so := buildHookLib(t, "ctorhook.c")
 	var called atomic.Int32
-	hookSetHook(t, func() {
+	setCtorHook(t, func() {
 		called.Add(1)
 		growGoroutineStack(100000)
 		runtime.GC()
 	})
-	err := hookOnFreshGoroutine(func() error {
+	err := onFreshGoroutine(func() error {
 		lib, err := LoadLibrary(so)
 		if err != nil {
 			return err
@@ -106,7 +109,7 @@ func TestLoadLibrary_ConstructorGrowsStackMassively(t *testing.T) {
 // dlopen returns, the failure paths (dlerror) are exercised on the moved stack.
 func TestLoadLibrary_NestedAndFailurePathsAfterStackMove(t *testing.T) {
 	so := buildHookLib(t, "ctorhook.c")
-	inner := hookCopyLib(t, so, 1)
+	inner := copyLibrary(t, so, 1)
 	var depth, called atomic.Int32
 	var cbErr atomic.Value
 	fail := func(format string, a ...any) { cbErr.CompareAndSwap(nil, fmt.Sprintf(format, a...)) }
@@ -120,7 +123,7 @@ func TestLoadLibrary_NestedAndFailurePathsAfterStackMove(t *testing.T) {
 			fail("%s: dlsym of a missing symbol: %v", where, err)
 		}
 	}
-	hookSetHook(t, func() {
+	setCtorHook(t, func() {
 		called.Add(1)
 		checkFailures("in callback, before the move")
 		if depth.Add(1) == 1 {
@@ -134,7 +137,7 @@ func TestLoadLibrary_NestedAndFailurePathsAfterStackMove(t *testing.T) {
 		growGoroutineStack(3000)
 		checkFailures("in callback, after the move")
 	})
-	err := hookOnFreshGoroutine(func() error {
+	err := onFreshGoroutine(func() error {
 		lib, err := LoadLibrary(so)
 		if err != nil {
 			return err
@@ -165,10 +168,10 @@ func TestLoadLibrary_ConcurrentConstructorsMoveStacks(t *testing.T) {
 	const n = 48
 	paths := make([]string, n)
 	for i := range paths {
-		paths[i] = hookCopyLib(t, so, i)
+		paths[i] = copyLibrary(t, so, i)
 	}
 	var called atomic.Int32
-	hookSetHook(t, func() {
+	setCtorHook(t, func() {
 		c := called.Add(1)
 		growGoroutineStack(500 + int(c)*40)
 		if c%8 == 0 {
@@ -237,15 +240,16 @@ func TestLoadLibrary_ConcurrentConstructorsMoveStacks(t *testing.T) {
 }
 
 // dlsym() of a GNU indirect function runs the resolver, which calls back into
-// Go and moves the stack while dlsym is running: the dlsym argument block.
+// Go and moves the stack while dlsym is running. This checks the dlsym
+// argument block, as the tests above check dlopen's.
 func TestGetSymbol_IfuncResolverMovesStack(t *testing.T) {
 	so := buildHookLib(t, "ifunchook.c")
 	var called atomic.Int32
-	hookSetHook(t, func() {
+	setCtorHook(t, func() {
 		called.Add(1)
 		growGoroutineStack(2000)
 	})
-	err := hookOnFreshGoroutine(func() error {
+	err := onFreshGoroutine(func() error {
 		lib, err := LoadLibrary(so)
 		if err != nil {
 			return err
