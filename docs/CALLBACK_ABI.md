@@ -15,7 +15,22 @@ so a caller can tell an unimplemented case from a broken one.
 | **android** arm64 | rejected by design (see `docs/ANDROID.md`) | | |
 
 Return values follow the same rows: amd64 and arm64 return integers, pointers,
-bool and floats; Windows returns exactly one uintptr-sized value.
+bool and floats, and amd64 also structs (in RAX and RDX, XMM0 and XMM1, or
+through the caller's buffer above 16 bytes); arm64 rejects a struct result as
+it rejects a struct argument. Windows returns exactly one uintptr-sized value.
+
+For a signature Go types can't express (a packed or over-aligned struct, or
+one only known at run time), `ffi.NewClosure` takes a prepared
+`CallInterface` instead of a Go function, as libffi's `ffi_prep_closure_loc`
+does. It is implemented on Unix amd64 and returns `ErrClosureUnsupported`
+elsewhere.
+
+A packed C struct with a misaligned member, such as
+`struct __attribute__((packed)) { char c; int32_t i; }`, needs `NewClosure`.
+C passes it on the stack (class MEMORY), but its Go counterpart, such as
+`struct{ b [5]byte }`, looks like an ordinary 5-byte struct, so `NewCallback`
+reads it from registers and gets the wrong bytes (#143). `NewClosure` places
+it from its descriptor, as calls do once #130 is in.
 
 Windows is not a gap to close. `ffi.NewCallback` there delegates to Go's
 `syscall.NewCallback`, which accepts only uintptr-sized arguments and one
