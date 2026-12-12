@@ -521,6 +521,18 @@ var errABIUnsupported = errors.New("unsupported")
 // arrived and the result came back, or what differed; err is set when goffi
 // refused the signature or the call.
 func abiCall(lib unsafe.Pointer, c genCase, leavesOf func(*genType) []genLeaf) (string, error) {
+	// On Windows arm64 MSVC's va_arg reads a struct aligned to more than 8
+	// bytes from a 16-byte aligned slot and clang's __builtin_va_arg does
+	// not, so the C compiler alone decides where it is read. goffi follows
+	// MSVC.
+	if c.kind == variadicCall && runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
+		for _, a := range c.args[c.nfixed:] {
+			if a.scalar == nil && a.align > 8 {
+				return "", fmt.Errorf("%w: an over-aligned struct after \"...\" (Windows arm64 C compilers read it from different slots)",
+					errABIUnsupported)
+			}
+		}
+	}
 	fn, err := GetSymbol(lib, c.fn())
 	if err != nil {
 		return "", err
