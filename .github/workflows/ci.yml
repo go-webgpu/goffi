@@ -410,7 +410,7 @@ jobs:
         shell: bash
         run: go test -count=1 -v ./internal/...
 
-      # goffi against libffi (internal/libffitest, docs/ABI_COMPLIANCE.md):
+      # goffi against libffi (internal/libffitest, docs/ABI_CONFORMANCE.md):
       # libffi decodes each argument by its own reading of the ABI. It needs
       # the internal linker until #72 is fixed.
       - name: Check calls against libffi (Linux, cgo=1)
@@ -728,7 +728,7 @@ jobs:
           cache-dependency-path: go.sum
       - name: Verify interpreter, SONAMEs and the Alpine runtime
         run: scripts/check-musl.sh
-      # The generated ABI conformance test (docs/ABI_COMPLIANCE.md), built
+      # The generated ABI conformance test (docs/ABI_CONFORMANCE.md), built
       # natively on Alpine against musl, with Alpine's gcc as the reference.
       - name: ABI conformance on Alpine
         run: |
