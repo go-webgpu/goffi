@@ -430,7 +430,7 @@ func abiCheckCalls(t *testing.T, cc, so string, seed uint64, n int, cases []genC
 	t.Log(b.String())
 
 	// GOFFI_ABI_REPORT=<file> appends the same table in Markdown, for
-	// docs/ABI_COMPLIANCE.md.
+	// docs/ABI_CONFORMANCE.md.
 	if path := os.Getenv("GOFFI_ABI_REPORT"); path != "" {
 		v, _ := exec.Command(cc, "--version").Output()
 		var m strings.Builder
