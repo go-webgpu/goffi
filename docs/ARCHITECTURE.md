@@ -162,7 +162,7 @@ Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 - **\> 16 bytes**: copied to memory owned by the caller; a pointer to the copy is passed, so the callee may modify its argument without touching the Go value.
 - **Stack arguments**: Linux, FreeBSD, NetBSD and Windows align each one to at least 8 bytes and widen integers to 64 bits. Apple platforms align a stack argument only to its natural alignment and store exactly its size, so two `int32` or `float` arguments share one 8-byte word; variadic arguments take whole 8-byte slots. An HFA on the stack is aligned to its natural alignment on AAPCS64 and Windows and to its element alignment on Apple. Callbacks read their stack arguments with the same rules.
 - **Windows arm64 variadic functions**: no V registers are used, for the fixed arguments too; every argument goes in 8-byte slots of one area whose first 64 bytes are X0–X7 and whose rest is the stack — floats, doubles, HFAs and composites like integers. A composite aligned to more than 8 bytes starts at a 16-byte boundary, as MSVC's `va_arg` reads it, and a composite may start in X7 and end on the stack.
-- **Limits**: the call path copies 56 bytes of stack arguments. `PrepareCallInterface` computes the exact stack size per OS and returns `ErrTooManyArguments` when a call does not fit.
+- **Limits**: the stack area is sized from the arguments, up to 64 KiB (`arm64.maxStackBytes`), as on amd64. `syscallN` reserves it on the system stack and copies the words from the top down, so a guarded Windows stack grows one page at a time. `PrepareCallInterface` computes the exact stack size per OS and returns `ErrTooManyArguments` when a call does not fit.
 
 ### End-to-End Testing
 
