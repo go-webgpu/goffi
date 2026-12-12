@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/go-webgpu/goffi/internal/arch/argcopy"
 	"github.com/go-webgpu/goffi/types"
 )
 
@@ -60,8 +61,13 @@ func (i *Implementation) Execute(
 
 	// Structs passed by reference get a copy: the callee owns the memory and
 	// may write to it, and that must not reach the caller's Go value. The
-	// copies are heap memory kept alive until the call returns.
-	var copies [][]byte
+	// copies are pooled heap memory kept until the call returns (argcopy).
+	var copies *argcopy.Copies
+	defer func() {
+		if copies != nil {
+			copies.Put()
+		}
+	}()
 
 	for idx := range cif.ArgTypes {
 		argType := cif.ArgTypes[idx]
@@ -106,10 +112,10 @@ func (i *Implementation) Execute(
 					return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the 1 GiB the Windows call path supports",
 						argType.Size)
 				}
-				cp := make([]byte, argType.Size)
-				copy(cp, unsafe.Slice((*byte)(avalue[idx]), argType.Size))
-				copies = append(copies, cp)
-				args[slot] = uintptr(unsafe.Pointer(unsafe.SliceData(cp)))
+				if copies == nil {
+					copies = argcopy.Get()
+				}
+				args[slot] = copies.Copy(avalue[idx], argType.Size)
 			}
 		default:
 			// For unknown/composite types, treat as pointer to value
