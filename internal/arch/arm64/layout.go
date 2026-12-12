@@ -45,9 +45,12 @@ import (
 //     struct's own alignment for the stack slot, at least 8, and never
 //     skips an odd X register. An HFA on the stack is aligned to 8 or 16
 //     the same way, on Apple platforms to its element.
-//   - Windows variadic functions use no V registers: floats, doubles and
-//     HFAs go in X registers or on the stack like integers and other
-//     composites, for the fixed arguments too.
+//   - A Windows variadic function uses no V registers, for its fixed
+//     arguments too. The arguments are laid out in 8-byte slots as if on
+//     one stack whose first 64 bytes are X0-X7: floats, doubles and HFAs
+//     like integers and other composites, nothing aligned past 8 (clang's
+//     va_arg reads them so), and a composite may start in X7 and end on
+//     the stack.
 
 // maxStackBytes is the stack area the call trampoline copies for a C call:
 // maxStackArgs 8-byte words.
@@ -60,6 +63,7 @@ const (
 	locGPR   locKind = iota // X registers reg..reg+nregs-1
 	locFPR                  // V registers reg..reg+nregs-1, one element each
 	locStack                // stack bytes offset..offset+size-1
+	locSplit                // X registers reg..7, then the stack from offset
 )
 
 // argLoc describes where one argument goes.
@@ -169,19 +173,12 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 	}
 
 	size, align := ensureStructLayout(t)
-	// Windows variadic functions pass floating-point values like integers.
-	noFPR := p.windows && p.cif.FixedArgCount > 0
+	if p.windows && p.cif.FixedArgCount > 0 {
+		return p.nextWindowsVariadic(i, t, size)
+	}
 
 	switch t.Kind {
 	case types.FloatType, types.DoubleType:
-		if noFPR {
-			if p.ngrn < nRegs {
-				loc := argLoc{kind: locGPR, reg: p.ngrn, nregs: 1, size: size}
-				p.ngrn++
-				return loc, nil
-			}
-			return p.toStack(align, size), nil
-		}
 		if p.nsrn < nRegs {
 			loc := argLoc{kind: locFPR, reg: p.nsrn, nregs: 1, elem: size, size: size}
 			p.nsrn++
@@ -201,7 +198,7 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 		return loc, nil
 
 	case types.StructType:
-		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 && !noFPR {
+		if isHFA, count, elemKind := isHomogeneousFloatAggregate(t); isHFA && count <= 4 {
 			elem := uintptr(8)
 			if elemKind == types.FloatType {
 				elem = 4
@@ -254,6 +251,44 @@ func (p *argPlacer) next(i int) (argLoc, error) {
 	default:
 		return argLoc{}, fmt.Errorf("goffi: argument %d: unsupported type kind %d", i, t.Kind)
 	}
+}
+
+// nextWindowsVariadic places argument i of a Windows variadic call: in
+// 8-byte slots of one area whose first 64 bytes are X0-X7 and the rest the
+// stack. A composite larger than 16 bytes is a pointer to a copy.
+func (p *argPlacer) nextWindowsVariadic(i int, t *types.TypeDescriptor, size uintptr) (argLoc, error) {
+	const regBytes = 8 * 8
+	var loc argLoc
+	switch t.Kind {
+	case types.FloatType, types.DoubleType, types.IntType, types.SInt8Type, types.UInt8Type,
+		types.SInt16Type, types.UInt16Type, types.SInt32Type, types.UInt32Type,
+		types.SInt64Type, types.UInt64Type, types.PointerType:
+		loc = argLoc{size: size}
+		loc.widen = t.Kind != types.FloatType && t.Kind != types.DoubleType
+	case types.StructType:
+		loc = argLoc{size: size}
+		if size > 16 {
+			loc = argLoc{size: 8, byRef: true}
+		}
+	default:
+		return argLoc{}, fmt.Errorf("goffi: argument %d: unsupported type kind %d", i, t.Kind)
+	}
+	slot := alignOffset(loc.size, 8)
+	off := uintptr(p.ngrn) * 8 // the area is contiguous: the stack starts once ngrn is 8
+	switch {
+	case off+slot <= regBytes:
+		loc.kind, loc.reg, loc.nregs = locGPR, p.ngrn, int(slot/8)
+		loc.widen = false
+		p.ngrn += loc.nregs
+	case off >= regBytes:
+		loc.kind, loc.offset = locStack, p.stack.Alloc(8, loc.size)
+	default:
+		loc.kind, loc.reg, loc.nregs = locSplit, p.ngrn, int((regBytes-off)/8)
+		loc.offset = p.stack.Alloc(8, slot-(regBytes-off))
+		loc.widen = false
+		p.ngrn = 8
+	}
+	return loc, nil
 }
 
 // naturalAlign is the alignment AAPCS64 passes a composite by: the largest
