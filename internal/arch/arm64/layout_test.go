@@ -325,9 +325,60 @@ func TestLayoutWindowsVariadicUsesNoVRegisters(t *testing.T) {
 	}
 	wantStack(t, locs[8], 8, 8, true)
 
+	// An aligned struct that would start in X7 skips it and goes on the
+	// stack whole: v(int64 x7, struct aligned16, int64).
+	args = append(repeatTD(types.SInt64TypeDescriptor, 7), alignedChar(), types.SInt64TypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, args...)
+	wantStack(t, locs[7], 0, 16, false)
+	wantStack(t, locs[8], 16, 8, true)
+
+	// A struct over 16 bytes is a pointer to a copy, in a register or on
+	// the stack, and a double on the stack is stored as it is.
+	s24 := structTD(types.SInt64TypeDescriptor, types.SInt64TypeDescriptor, types.SInt64TypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, types.SInt32TypeDescriptor, s24)
+	if l := locs[1]; l.kind != locGPR || l.reg != 1 || l.nregs != 1 || !l.byRef {
+		t.Errorf("24-byte struct = %+v, want a pointer in X1", l)
+	}
+	args = append(repeatTD(types.SInt64TypeDescriptor, 8), s24, types.DoubleTypeDescriptor)
+	locs, _ = mustLayout(t, "windows", 1, args...)
+	if l := locs[8]; l.kind != locStack || l.offset != 0 || l.size != 8 || !l.byRef {
+		t.Errorf("24-byte struct after eight int64 = %+v, want a pointer at [sp]", l)
+	}
+	wantStack(t, locs[9], 8, 8, false)
+
+	// A void argument is an error, not a slot.
+	cif := &types.CallInterface{ArgTypes: []*types.TypeDescriptor{types.SInt32TypeDescriptor, types.VoidTypeDescriptor},
+		ArgCount: 2, FixedArgCount: 1}
+	if _, _, err := layoutArgs(cif, "windows"); err == nil {
+		t.Error("void variadic argument: no error")
+	}
+
 	// Without "...", Windows uses V registers.
 	locs, _ = mustLayout(t, "windows", 0, types.SInt32TypeDescriptor, types.DoubleTypeDescriptor)
 	wantReg(t, locs[1], locFPR, 0, 1)
+}
+
+func TestNaturalAlign(t *testing.T) {
+	packed := &types.TypeDescriptor{Kind: types.StructType, Size: 9, Alignment: 1,
+		Members: []*types.TypeDescriptor{types.SInt64TypeDescriptor, types.SInt8TypeDescriptor}}
+	unset := &types.TypeDescriptor{Kind: types.StructType, Size: 8, Alignment: 8,
+		Members: []*types.TypeDescriptor{{Kind: types.SInt64Type, Size: 8}}}
+	tests := []struct {
+		name string
+		t    *types.TypeDescriptor
+		want uintptr
+	}{
+		{"aligned(16) {char} ignores its own alignment", alignedChar(), 1},
+		{"packed {int64; char} caps its members", packed, 1},
+		{"member with no alignment uses its kind's", unset, 8},
+		{"non-struct uses its own", types.DoubleTypeDescriptor, 8},
+		{"empty struct", &types.TypeDescriptor{Kind: types.StructType}, 1},
+	}
+	for _, tt := range tests {
+		if got := naturalAlign(tt.t); got != tt.want {
+			t.Errorf("%s: naturalAlign = %d, want %d", tt.name, got, tt.want)
+		}
+	}
 }
 
 func TestLayoutStackOverflowIsReported(t *testing.T) {
