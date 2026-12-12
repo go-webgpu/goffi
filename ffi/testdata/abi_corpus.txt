@@ -22,22 +22,22 @@
 1 45 struct s250 f45(struct s251 a0, struct s254 a1, struct s255 a2, float a3, struct s257 a4, uint8_t *out)
 
 # arm64: struct __attribute__((aligned(16))) { int8_t } on the stack went
-# to a 16-byte slot; its natural alignment is 1 (66b6759).
+# to a 16-byte slot; its natural alignment is 1 (#158).
 1 86 void * f86(struct s441 a0, int64_t a1, double a2, uint16_t a3, struct s442 a4, uint64_t a5, _Bool a6, struct s448 a7, struct s449 a8, uint8_t *out)
 
 # Apple arm64: a packed struct of 16 bytes or less on the stack takes whole
-# 8-byte words (66b6759).
+# 8-byte words (#158).
 1 5 void f5(struct s31 a0, uint32_t a1, void * a2, struct s34 a3, struct s35 a4, uint16_t a5, struct s37 a6, int16_t a7, struct s38 a8, struct s41 a9, uint8_t *out)
 1 81 void * f81(struct s406 a0, struct s410 a1, float a2, struct s411 a3, _Bool a4, struct s412 a5, struct s416 a6, struct s419 a7, struct s420 a8, uint8_t a9, uint8_t *out)
 
 # Windows arm64: an aligned(16) struct starts at an even X register
-# (66b6759).
+# (#158).
 1 200 uint64_t f200(int64_t a0, struct s981 a1, float a2, uint8_t *out)
 
 # Windows arm64: a variadic function takes its doubles in X registers
-# (e7bb347).
+# (#158).
 1 17 struct s114 f17(uint8_t *out, uint16_t a0, ... struct s117 a1 double a2 int64_t a3 void * a4)
 
 # Windows arm64: a variadic struct that starts in X7 and ends on the
-# stack (ffa3f9a).
+# stack (#158).
 1 252 struct s1246 f252(uint8_t *out, double a0, struct s1250 a1, ... double a2 struct s1251 a3 int64_t a4 struct s1252 a5 struct s1253 a6)

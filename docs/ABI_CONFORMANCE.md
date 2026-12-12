@@ -1,4 +1,4 @@
-# ABI compliance
+# ABI conformance
 
 How closely goffi's calls match what a C compiler does, and how that is checked. The reference is the C compiler on each platform, not this document. When the two disagree, goffi is wrong.
 
@@ -66,7 +66,7 @@ CI runs `TestLibffiRandom` with 20,000 cases on the Linux amd64 and arm64 runner
 | `__attribute__((aligned(16)))` structs | filled in by hand with `Alignment: 16` | supported |
 | Arrays in structs | one member per element, or one member of the element's kind with the array's size | supported |
 | Struct arguments and results of any size | | supported |
-| Variadic functions | `PrepareVariadicCallInterface` with promoted types after the `...` | supported |
+| Variadic functions | `PrepareVariadicCallInterface` with promoted types after the `...` | supported; Windows arm64: a struct aligned to more than 8 bytes after the `...` goes where MSVC's `va_arg` reads it, which clang's doesn't (not checked) |
 | Callbacks with scalar and struct arguments | `NewCallback` with Go types | supported; Windows: no `float`/`double` |
 | Callbacks returning a struct | | **not supported**: `NewCallback` panics |
 | `long double`, `_Complex`, `__int128`, unions | no descriptor | **not supported** |
@@ -85,6 +85,15 @@ goffi rejects a descriptor that no C type has, with an error rather than a crash
 ## Results
 
 Generated with `GOFFI_ABI_REPORT`. clang gives the same numbers as gcc on Linux amd64. The other platforms' results come from their CI runs.
+
+**On the other platforms,** seed 1 has no failures with #146 and #158. The first runs on arm64 and Windows found:
+
+- **arm64:** structs of 16 bytes or less passed with the wrong alignment on every OS (#158).
+- **arm64:** a padded float-only struct treated as an HFA (#146).
+- **Windows arm64:** variadic calls passing floating-point values in V registers (#158).
+
+Each of these bugs has a case in the corpus.
+
 #### linux/amd64, gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)
 
 Seed 1, 400 functions: 0 fail, 9 unsupported.
