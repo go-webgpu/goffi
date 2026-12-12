@@ -343,8 +343,9 @@ func (g *generator) argType() *genType {
 	return g.argScalar()
 }
 
-// vaScalars are the scalar types a variadic argument can have: C promotes
-// float to double and narrower integers to int.
+// vaScalars are the scalar types a variadic argument can have, as indices
+// into genScalars (int32_t, uint32_t, int64_t, uint64_t, double, void *): C
+// promotes float to double and narrower integers to int.
 var vaScalars = []int{4, 5, 6, 7, 9, 10}
 
 func (g *generator) vaArgType() *genType {

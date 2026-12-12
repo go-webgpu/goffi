@@ -707,7 +707,9 @@ jobs:
           docker run --rm -v "$PWD":/src -w /src \
             -e CGO_ENABLED=0 -e GOFFI_REQUIRE_TESTLIB=1 -e GOFLAGS=-buildvcs=false \
             "golang:${{ matrix.go == 'stable' && 'alpine' || format('{0}-alpine', matrix.go) }}" \
-            sh -c 'apk add -q gcc musl-dev && go test -count=1 -run TestABIConformance -v ./ffi'
+            sh -c 'set -o pipefail; apk add -q gcc musl-dev &&
+              go test -count=1 -run TestABIConformance -v ./ffi | tee /tmp/abi.out &&
+              { [ "$(go env GOARCH)" != amd64 ] || grep -q -- "--- PASS: TestABIConformance_Generated" /tmp/abi.out; }'
 
   benchmarks:
     name: Benchmarks
