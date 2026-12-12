@@ -149,6 +149,32 @@ func (a *SysVAllocator) place(t *types.TypeDescriptor) sysvPlacement {
 	return p
 }
 
+// SysVArg says where one argument is: N eightbytes in registers, each SSE
+// (XMM index) or INTEGER (index from RDI), or stack words from Word on.
+type SysVArg struct {
+	N       int
+	SSE     [2]bool
+	Reg     [2]int
+	OnStack bool
+	Word    int
+}
+
+// Place assigns t its registers or stack words, as the call path does. The
+// ffi package uses it to decode the arguments of a callback described by a
+// CallInterface.
+func (a *SysVAllocator) Place(t *types.TypeDescriptor) SysVArg {
+	p := a.place(t)
+	// Converted field by field: sysvPlacement keeps them narrow where it is
+	// stored per argument.
+	return SysVArg{N: int(p.n), SSE: p.sse, Reg: [2]int{int(p.reg[0]), int(p.reg[1])}, OnStack: p.onStack, Word: int(p.word)}
+}
+
+// SysVClasses classifies t as an argument or result: n eightbytes of the
+// given classes (SSE or INTEGER), or memory.
+func SysVClasses(t *types.TypeDescriptor) (sse [2]bool, n int, memory bool) {
+	return sysvClasses(t)
+}
+
 // sysvRetInMemory reports whether the result of cif is returned through a
 // hidden pointer, which takes RDI before any argument.
 func sysvRetInMemory(cif *types.CallInterface) bool {

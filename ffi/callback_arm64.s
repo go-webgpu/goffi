@@ -4022,13 +4022,14 @@ TEXT ·callbackTrampoline(SB), NOSPLIT|NOFRAME, $0
 //   R0-R7 = integer arguments from C
 //   F0-F7 = float arguments from C
 //
-// Stack frame layout (26*8 = 208 bytes total):
+// Stack frame layout (36*8 = 288 bytes total; callbackArgs must end below
+// RSP+160, where the saved F0-F7 start):
 //   [0-7]     saved R27 (callee-saved, used by Go assembler for ADRP)
 //   [8-15]    saved R30/LR (C caller's return address, crosscall2 doesn't save it)
-//   [16-39]   callbackArgs struct (index, args, result = 3*8 bytes)
-//   [40-47]   padding (16-byte alignment)
+//   [72-143]  callbackArgs struct (index, args, result, result2, fresult[4],
+//             sret = 9*8 bytes), placed at RSP+callbackArgs__size
 //
-// Above the 26*8 frame (at R14 = RSP before frame allocation):
+// The top 128 bytes of the frame, from RSP+160 (R14):
 //   [0-63]    saved F0-F7 (8 * 8 bytes, contiguous with X0-X7 below)
 //   [64-127]  saved X0-X7 (8 * 8 bytes)
 //
@@ -4056,7 +4057,7 @@ TEXT ·callbackDispatcher(SB), NOSPLIT|NOFRAME, $0
 	STP   (R6, R7), (14*8)(R14)
 
 	// Allocate full frame for R27/R30 save area + callbackArgs struct.
-	SUB $(26*8), RSP
+	SUB $(36*8), RSP
 
 	// It is important to save R27 because the go assembler
 	// uses it for move instructions for a variable.
@@ -4076,7 +4077,13 @@ TEXT ·callbackDispatcher(SB), NOSPLIT|NOFRAME, $0
 	MOVD $(callbackArgs__size)(RSP), R13
 	MOVD R12, callbackArgs_index(R13)    // callback index
 	MOVD R14, callbackArgs_args(R13)     // address of args vector
-	MOVD ZR, callbackArgs_result(R13)    // result = 0
+	MOVD ZR, callbackArgs_result(R13)    // X0 on return
+	MOVD ZR, callbackArgs_result2(R13)   // X1 on return
+	MOVD ZR, callbackArgs_fresult(R13)   // V0-V3 on return
+	MOVD ZR, (callbackArgs_fresult+8)(R13)
+	MOVD ZR, (callbackArgs_fresult+16)(R13)
+	MOVD ZR, (callbackArgs_fresult+24)(R13)
+	MOVD R8, callbackArgs_sret(R13)      // X8: a struct result's buffer (AAPCS64 §6.9)
 
 	// Move parameters into registers.
 	// Get the ABIInternal function pointer
@@ -4088,17 +4095,22 @@ TEXT ·callbackDispatcher(SB), NOSPLIT|NOFRAME, $0
 
 	BL crosscall2(SB)
 
-	// Get callback result. callbackWrap stores it in its native register
-	// representation, so the same word serves both return registers: X0 for
-	// integer and pointer returns, D0 for double and S0 (= low half of D0) for
-	// float. In AAPCS64 v0-v7 are argument/result registers that a callee
-	// need not preserve, so writing V0 for a non-float return is ABI-neutral.
+	// Get callback result. callbackWrap fills X0 and X1 (integers, pointers,
+	// structs of up to 16 bytes that aren't HFAs) and V0-V3 (float in S0,
+	// double in D0, one HFA element per register); a scalar result goes to
+	// X0 and V0 alike. In AAPCS64 x0-x1 and v0-v7 are result and argument
+	// registers that a callee need not preserve, so writing the ones the
+	// caller doesn't read is ABI-neutral.
 	MOVD  $(callbackArgs__size)(RSP), R13
 	MOVD  callbackArgs_result(R13), R0
-	FMOVD R0, F0
+	MOVD  callbackArgs_result2(R13), R1
+	FMOVD callbackArgs_fresult(R13), F0
+	FMOVD (callbackArgs_fresult+8)(R13), F1
+	FMOVD (callbackArgs_fresult+16)(R13), F2
+	FMOVD (callbackArgs_fresult+24)(R13), F3
 
 	// Restore LR and R27.
 	LDP 0(RSP), (R27, R30)
-	ADD $(26*8), RSP
+	ADD $(36*8), RSP
 
 	RET
