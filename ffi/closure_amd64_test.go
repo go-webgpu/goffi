@@ -122,8 +122,7 @@ func TestNewClosure_LimitReached(t *testing.T) {
 	})
 
 	_, err := NewClosure(prepClosure(t, types.VoidTypeDescriptor), func(unsafe.Pointer, []unsafe.Pointer) {})
-	var invalid *InvalidCallInterfaceError
-	if !errors.As(err, &invalid) {
-		t.Errorf("at the limit: got %v, want an InvalidCallInterfaceError", err)
+	if !errors.Is(err, ErrCallbackLimit) {
+		t.Errorf("at the limit: got %v, want ErrCallbackLimit", err)
 	}
 }
