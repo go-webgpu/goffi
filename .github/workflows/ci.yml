@@ -414,6 +414,32 @@ jobs:
         shell: bash
         run: go test -count=1 -v ./internal/...
 
+      # fakecgo's assembly bridges the C ABI and Go's ABIInternal by hand.
+      # Unoptimized builds (-N -l) are how debuggers build, and they spill
+      # register arguments to stack slots that optimized builds never touch: an
+      # unoptimized threadentry wrote its argument over the BX the trampoline
+      # saved for the C caller, and on darwin/amd64 _pthread_start then read the
+      # exiting thread's handle from BX and hung (#123). The regression test
+      # TestThreadEntryTrampolinePreservesBX fails on unfixed code in default
+      # builds too; this leg additionally runs the whole fakecgo suite
+      # unoptimized, the way the reporter hit the bug on an Intel Mac.
+      - name: Run fakecgo tests unoptimized (-N -l)
+        if: matrix.cgo == '0' && (matrix.os == 'macos-15-intel' || matrix.os == 'ubuntu-latest')
+        shell: bash
+        run: go test -count=1 "-gcflags=all=-N -l" ./internal/fakecgo
+      # The same obligation on arm64: the caller reserves the argument spill
+      # slots, and an unoptimized arm64 callee wrote its second argument over
+      # the first word of the C caller's frame where the trampoline declared no
+      # frame (TASK-110). TestTrampolinesReserveSpillSlots fails on unfixed code in
+      # default builds too, because the probe callee takes the address of its
+      # arguments; this leg additionally runs the whole fakecgo suite
+      # unoptimized. The native arm64 runners are the oracle: ubuntu-24.04-arm
+      # for linux/arm64 and macos-latest (Apple Silicon) for darwin/arm64.
+      - name: Run fakecgo tests unoptimized (-N -l, arm64)
+        if: matrix.cgo == '0' && (matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-latest')
+        shell: bash
+        run: go test -count=1 "-gcflags=all=-N -l" ./internal/fakecgo
+
       # The race detector needs cgo. -race also turns on checkptr, which
       # stops the test when an unsafe.Pointer conversion reaches past a Go
       # allocation: the kind of bug code that copies arguments and results
@@ -455,6 +481,12 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/fakecgo.test" ./internal/fakecgo
           sudo "$RUNNER_TEMP/fakecgo.test" -test.count=1 -test.v -test.run 'TestAllThreadsSyscall|TestSetuidEtc|TestThreadEntryReturn'
+
+      # -tags nofakecgo without purego (or another cgo runtime) in the binary:
+      # LoadLibrary and GetSymbol must report it, not die in runtime.cgocall.
+      - name: nofakecgo without a cgo runtime reports an error (Linux, cgo=0)
+        if: runner.os == 'Linux' && matrix.cgo == '0'
+        run: go run -tags nofakecgo ./internal/nofakecgocheck
 
       - name: Display coverage summary
         shell: bash
