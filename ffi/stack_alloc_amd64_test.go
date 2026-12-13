@@ -27,8 +27,9 @@ func TestStackArgumentsRefillOnlyThePool(t *testing.T) {
 	defer FreeLibrary(handle)
 
 	// getnameinfo(sa, salen, host, hostlen, serv, servlen, flags) takes seven
-	// integer arguments, so flags goes on the stack. A zero salen is refused
-	// before any lookup.
+	// integer arguments, so flags goes on the stack. 127.0.0.1 named with
+	// NI_NUMERICHOST is formatted without a lookup, so the host reads back
+	// only if flags arrived.
 	fn, err := GetSymbol(handle, "getnameinfo")
 	if err != nil {
 		t.Fatalf("GetSymbol(getnameinfo): %v", err)
@@ -43,11 +44,17 @@ func TestStackArgumentsRefillOnlyThePool(t *testing.T) {
 		}); err != nil {
 		t.Fatalf("PrepareCallInterface: %v", err)
 	}
-	var sa [16]byte
+	sa := [16]byte{0: 2, 4: 127, 7: 1}
+	flags := int32(1)
+	if runtime.GOOS != "linux" {
+		sa[0], sa[1] = 16, 2
+		flags = 2
+	}
 	psa := unsafe.Pointer(&sa[0])
-	var salen, hostlen, servlen uint32
-	var host, serv unsafe.Pointer
-	flags := int32(0)
+	var name [64]byte
+	host := unsafe.Pointer(&name[0])
+	salen, hostlen, servlen := uint32(len(sa)), uint32(len(name)), uint32(0)
+	var serv unsafe.Pointer
 	avalue := []unsafe.Pointer{
 		unsafe.Pointer(&psa), unsafe.Pointer(&salen),
 		unsafe.Pointer(&host), unsafe.Pointer(&hostlen),
@@ -61,8 +68,8 @@ func TestStackArgumentsRefillOnlyThePool(t *testing.T) {
 		}
 	}
 	call()
-	if result == 0 {
-		t.Fatalf("getnameinfo with a zero-length address returned 0, so this is measuring a call that does not work")
+	if result != 0 || string(name[:10]) != "127.0.0.1\x00" {
+		t.Fatalf("getnameinfo(127.0.0.1, NI_NUMERICHOST) = %d, %q, so this is measuring a call that does not work", result, name[:10])
 	}
 
 	if n := testing.AllocsPerRun(100, call); n != 0 {
