@@ -297,6 +297,18 @@ float cb_call_stack_f32x10(float (*f)(float, float, float, float, float,
     return f(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f);
 }
 
+// A packed struct with an unaligned int. System V AMD64 gives it class MEMORY
+// (psABI §3.2.3): passed on the stack and returned through a hidden pointer,
+// although it is only 5 bytes.
+struct __attribute__((packed)) packed_ci { char c; int32_t i; };
+int64_t take_packed_ci(int64_t a, struct packed_ci p, int64_t b) {
+    return (a == 7 && b == 8 && p.c == 'x') ? p.i : -1;
+}
+struct packed_ci return_packed_ci(int32_t i) {
+    struct packed_ci p = {'x', i};
+    return p;
+}
+
 // Structs of N bytes, returned and passed by value. Which sizes travel in
 // registers differs per target: Win64 uses a register only for 1, 2, 4 and 8
 // bytes and a hidden result pointer / a pointer to a caller-owned copy for every
@@ -468,3 +480,12 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
 }
+
+// aligned(16) structs whose second eightbyte is padding: System V passes and
+// returns them in one register, XMM0 for the double and RAX for the uint16_t.
+struct __attribute__((aligned(16))) pad_d { double d; };
+struct __attribute__((aligned(16))) pad_u16 { uint16_t v; };
+double pad_take_d(struct pad_d s, int64_t x, double y) { return s.d + 10 * (double)x + 100 * y; }
+int64_t pad_take_u16(struct pad_u16 s, int64_t x, double y) { return s.v + 100000 * x + (int64_t)(10 * y); }
+struct pad_d pad_ret_d(double d) { struct pad_d s = {d}; return s; }
+struct pad_u16 pad_ret_u16(uint16_t v) { struct pad_u16 s = {v}; return s; }
