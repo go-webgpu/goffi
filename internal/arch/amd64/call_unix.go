@@ -26,6 +26,9 @@ func loadWord(p unsafe.Pointer, n uintptr) uintptr {
 // smallStackWords is how many stack words a call places without allocating.
 const smallStackWords = 16
 
+// smallArgs is how many arguments a call places without allocating.
+const smallArgs = 16
+
 func (i *Implementation) Execute(
 	cif *types.CallInterface,
 	fn unsafe.Pointer,
@@ -45,7 +48,27 @@ func (i *Implementation) Execute(
 				argType.Size, MaxStackBytes)
 		}
 	}
-	stackBytes := sysvStackBytes(cif)
+	// Each argument is classified and placed once, here: the placements size
+	// the stack area and then say where each value goes.
+	var (
+		alloc       SysVAllocator
+		smallPlaces [smallArgs]sysvPlacement
+	)
+	places := smallPlaces[:0]
+	if len(cif.ArgTypes) > smallArgs {
+		places = make([]sysvPlacement, 0, len(cif.ArgTypes))
+	}
+	// A struct result in memory is returned through caller memory whose
+	// address is the hidden first argument in RDI; the callee writes the
+	// result there directly.
+	sret := sysvRetInMemory(cif)
+	if sret {
+		alloc.GPR()
+	}
+	for _, argType := range cif.ArgTypes {
+		places = append(places, alloc.place(argType))
+	}
+	stackBytes := alloc.StackBytes()
 	if stackBytes > MaxStackBytes {
 		return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the amd64 call path supports %d",
 			stackBytes, MaxStackBytes)
@@ -54,7 +77,6 @@ func (i *Implementation) Execute(
 		gpr   [sysvGPRs]uintptr
 		sse   [sysvSSEs]float64
 		small [smallStackWords]uintptr
-		alloc SysVAllocator
 	)
 	var stack []uintptr
 	if n := int(stackBytes / 8); n > len(small) {
@@ -62,33 +84,29 @@ func (i *Implementation) Execute(
 	} else {
 		stack = small[:n]
 	}
-	setSSE := func(reg int, bits uintptr) {
+	setSSE := func(reg uint8, bits uintptr) {
 		*(*uintptr)(unsafe.Pointer(&sse[reg])) = bits
 	}
 
-	// A struct result over 16 bytes is returned through caller memory whose
-	// address is the hidden first argument in RDI; the callee writes the
-	// result there directly.
-	sret := sysvRetInMemory(cif)
 	if sret {
-		gpr[alloc.GPR()] = uintptr(rvalue)
+		gpr[0] = uintptr(rvalue) // RDI, taken first above
 	}
 
 	// ffi.CallFunctionContext has checked that avalue holds a value for every
 	// argument type.
 	for idx, argType := range cif.ArgTypes {
 		val := avalue[idx]
-		p := alloc.place(argType)
+		p := &places[idx]
 
 		if argType.Kind == types.StructType {
 			if p.onStack {
 				sz := argType.Size
 				for off := uintptr(0); off < sz; off += 8 {
-					stack[p.word+int(off/8)] = loadWord(unsafe.Add(val, off), min(8, sz-off))
+					stack[int(p.word)+int(off/8)] = loadWord(unsafe.Add(val, off), min(8, sz-off))
 				}
 				continue
 			}
-			for k := range p.n {
+			for k := range int(p.n) {
 				off := uintptr(k) * 8
 				w := loadWord(unsafe.Add(val, off), min(8, argType.Size-off))
 				if p.sse[k] {
