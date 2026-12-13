@@ -423,6 +423,18 @@ jobs:
         if: matrix.cgo == '0' && (matrix.os == 'macos-15-intel' || matrix.os == 'ubuntu-latest')
         shell: bash
         run: go test -count=1 "-gcflags=all=-N -l" ./internal/fakecgo
+      # The same obligation on arm64: the caller reserves the argument spill
+      # slots, and an unoptimized arm64 callee wrote its second argument over
+      # the first word of the C caller's frame where the trampoline declared no
+      # frame (TASK-110). TestTrampolinesReserveSpillSlots fails on unfixed code in
+      # default builds too, because the probe callee takes the address of its
+      # arguments; this leg additionally runs the whole fakecgo suite
+      # unoptimized. The native arm64 runners are the oracle: ubuntu-24.04-arm
+      # for linux/arm64 and macos-latest (Apple Silicon) for darwin/arm64.
+      - name: Run fakecgo tests unoptimized (-N -l, arm64)
+        if: matrix.cgo == '0' && (matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-latest')
+        shell: bash
+        run: go test -count=1 "-gcflags=all=-N -l" ./internal/fakecgo
 
       # The race detector needs cgo. -race also turns on checkptr, which
       # stops the test when an unsafe.Pointer conversion reaches past a Go
