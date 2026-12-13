@@ -111,6 +111,13 @@ func (i *Implementation) Execute(
 				}
 			}
 
+		case locSplit:
+			// A composite from X<reg> through X7, the rest at the bottom of
+			// the stack (Windows variadic calls).
+			src := unsafe.Slice((*byte)(val), t.Size)
+			n := copy(gprMem[loc.reg*8:], src)
+			copy(stackMem[loc.offset:], src[n:])
+
 		case locStack:
 			dst := stackMem[loc.offset:]
 			if loc.widen {
@@ -140,9 +147,12 @@ func (i *Implementation) Execute(
 }
 
 // loadInteger reads an integer or pointer argument and sign- or zero-extends
-// it to 64 bits.
+// it to 64 bits. A float or double (in an X register in a Windows variadic
+// call) keeps its bits, a float in the low 32.
 func loadInteger(t *types.TypeDescriptor, p unsafe.Pointer) uint64 {
 	switch t.Kind {
+	case types.FloatType:
+		return uint64(*(*uint32)(p))
 	case types.SInt8Type:
 		return uint64(int64(*(*int8)(p)))
 	case types.UInt8Type:
