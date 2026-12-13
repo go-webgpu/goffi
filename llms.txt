@@ -8,7 +8,7 @@ Things to know before writing code against it:
 - Go memory passed to C must stay reachable for the duration of the call: hold it as `unsafe.Pointer`, not `uintptr`. Pointers that C keeps after the call need `runtime.Pinner` or C-allocated memory.
 - Types are primitives, pointers and structs (`types.TypeDescriptor` with `Members`); no strings, slices or bitfields; struct layout is the natural C layout (`#pragma pack` is not honored).
 - Windows callbacks take and return pointer-sized integers only (`uintptr`, `int`, `int64`, …): no floats or structs.
-- Linux and FreeBSD with `CGO_ENABLED=1`: a binary that also contains other cgo code, or is linked externally, does not link yet (issue #72). goffi and purego in one `CGO_ENABLED=0` binary need `-tags nofakecgo` (issue #22).
+- Linux and FreeBSD with `CGO_ENABLED=1`: by default, a binary that also contains other cgo code, or is linked externally, does not link (issue #72). On Linux, `-tags goffi_cgo_dl` reaches `dlopen` through cgo and links in every mode, at the cost of a C toolchain and an externally linked binary. goffi and purego in one `CGO_ENABLED=0` binary need `-tags nofakecgo` (issue #22).
 
 ## Docs
 
