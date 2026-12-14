@@ -4,13 +4,14 @@
 [![codecov](https://codecov.io/gh/go-webgpu/goffi/graph/badge.svg)](https://codecov.io/gh/go-webgpu/goffi)
 [![Go Report Card](https://goreportcard.com/badge/github.com/go-webgpu/goffi)](https://goreportcard.com/report/github.com/go-webgpu/goffi)
 [![GitHub release](https://img.shields.io/github/v/release/go-webgpu/goffi)](https://github.com/go-webgpu/goffi/releases)
-[![Go version](https://img.shields.io/github/go-mod-go-version/go-webgpu/goffi)](https://github.com/go-webgpu/goffi/blob/main/go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/go-webgpu/goffi.svg)](https://pkg.go.dev/github.com/go-webgpu/goffi)
 [![Dev.to](https://img.shields.io/badge/dev.to-deep%20dive-0A0A0A?logo=devdotto)](https://dev.to/kolkov/goffi-zero-cgo-foreign-function-interface-for-go-how-we-call-c-libraries-without-a-c-compiler-ca5)
 
 **Pure Go Foreign Function Interface** for calling C libraries without CGO.
 Designed for WebGPU and GPU computing — zero C dependencies, zero per-call allocations, 88–114 ns overhead.
+
+**Requirements:** Go 1.27 or newer
 
 > **Deep dive:** [How We Call C Libraries Without a C Compiler](https://dev.to/kolkov/goffi-zero-cgo-foreign-function-interface-for-go-how-we-call-c-libraries-without-a-c-compiler-ca5) — architecture, assembly, callbacks, and ecosystem.
 
@@ -32,15 +33,15 @@ _, _ = ffi.CallFunction(cif, sym, unsafe.Pointer(&result), args)
 |---|---------|---------|
 | **Zero CGO** | Pure Go | No C compiler needed with `CGO_ENABLED=0`. `go get` and build. |
 | **Fast** | 88–114 ns/op | Pre-computed CIF; the call path allocates nothing (reuse the `avalue` slice, see [Performance](#performance)) |
-| **Cross-platform** | 8 desktop targets + Android preview | Windows, Linux, macOS, FreeBSD × AMD64 + ARM64; Android arm64/API 29+ candidate pending physical-device startup proof |
-| **Callbacks** | C→Go safe where validated | `crosscall2` on Linux, macOS and FreeBSD; `syscall.NewCallback` on Windows; Android callbacks fail explicitly until a physical-thread proof exists |
+| **Cross-platform** | 10 targets + Android preview | Windows, Linux, macOS, FreeBSD, NetBSD × AMD64 + ARM64; Android arm64/API 29+ candidate pending physical-device startup proof |
+| **Callbacks** | C→Go safe where validated | `crosscall2` on Linux, macOS, FreeBSD and NetBSD; `syscall.NewCallback` on Windows; Android callbacks fail explicitly until a physical-thread proof exists |
 | **Type-safe** | Runtime validation | 5 typed error types with `errors.As()` support |
 | **Struct pass/return** | Full ABI | System V: INTEGER/SSE classification, ≤8B (RAX/XMM0), 9–16B (RAX/XMM × RAX/XMM), >16B (sret). Win64: 1/2/4/8B in RAX, other sizes via hidden pointer. arm64: HFA in S/D registers, ≤16B in X0–X1, >16B via X8 |
 | **Variadic** | `printf`/`sprintf` | `PrepareVariadicCallInterface` — Apple ARM64 stack-force included |
 | **errno** | Always captured | Read in assembly right after the C call returns, before the goroutine can move to another thread |
 | **Context** | Timeouts | `CallFunctionContext(ctx, ...)` cancellation |
 | **Race detector** | `-race` compatible | `CGO_ENABLED=1 go test -race` runs in CI on every runner with a race detector |
-| **Tested** | ~90% coverage on amd64 | CI on Linux, Windows, macOS × amd64/arm64 (CGO=0 and CGO=1) and in FreeBSD 14/15 VMs |
+| **Tested** | ~90% coverage on amd64 | CI on Linux, Windows, macOS × amd64/arm64 (CGO=0 and CGO=1) and in FreeBSD 14/15 and NetBSD 10.2 VMs |
 
 ---
 
@@ -58,8 +59,6 @@ go get github.com/go-webgpu/goffi
 ```
 
 ### Requirements
-
-goffi requires **Go 1.27 or newer** (the `go` line in `go.mod`).
 
 goffi builds under **both** `CGO_ENABLED=0` and `CGO_ENABLED=1`. `CGO_ENABLED=0` needs no C compiler and is the recommended mode for the gogpu ecosystem and most users. The Go toolchain enables cgo by default when it finds a C compiler (check `go env CGO_ENABLED`), so set `CGO_ENABLED=0` explicitly if you want that mode.
 
@@ -92,7 +91,7 @@ What `goffi_cgo_dl` changes for deployment: goffi becomes a cgo package, so the 
 
 - The tag applies to Linux on amd64 and arm64 with `CGO_ENABLED=1`. Without cgo, and on every other system, it changes nothing: Android cgo builds always use the bridge, macOS and Windows are not affected by #72, and FreeBSD has no bridge (see [Known Limitations](#known-limitations)).
 - `goffi_static` and `goffi_cgo_dl` cannot be combined: a build with both fails to compile, naming the conflict.
-- The bridge is a stopgap. Go 1.28 lets the external linker resolve direct references to dynamic symbols on ELF targets ([golang/go#81450](https://github.com/golang/go/issues/81450): CL 839325 for Linux, CL 863573 for FreeBSD, NetBSD and DragonFly). Once goffi's minimum Go is 1.28, the default profile will be checked on Linux and FreeBSD in every link mode, and the bridge removed if that shows it is no longer needed.
+- The bridge is a stopgap. A future Go release (1.28) lets the external linker resolve direct references to dynamic symbols on ELF targets ([golang/go#81450](https://github.com/golang/go/issues/81450): CL 839325 for Linux, CL 863573 for FreeBSD, NetBSD and DragonFly). Once `go.mod` requires that release, the default profile will be checked on Linux and FreeBSD in every link mode, and the bridge removed if that shows it is no longer needed.
 
 ### Linking modes (Linux)
 
@@ -412,8 +411,8 @@ if err != nil {
 | Context support | Timeouts/cancellation | No | No |
 | C-thread callbacks | crosscall2 (Unix), `syscall.NewCallback` (Windows) | crosscall2 | Full |
 | String/bool/slice args | Raw pointers only | Auto-marshaling | Full |
-| Platform breadth | 8 desktop targets + Android preview | 8 GOARCH / 20+ OS×ARCH | All |
-| AMD64 overhead | 88–114 ns | Not published | ~140 ns (Go 1.26 claims ~30% reduction) |
+| Platform breadth | 10 targets + Android preview | 8 GOARCH / 20+ OS×ARCH | All |
+| AMD64 overhead | 88–114 ns | Not published | ~140 ns (~30% lower since the 1.26 release) |
 
 **Choose goffi** for GPU/real-time workloads: struct passing, zero per-call overhead, callback float returns, typed errors.
 
@@ -437,7 +436,7 @@ if err != nil {
 - Importing goffi records `libdl`/`libc` via `cgo_import_dynamic` even with `CGO_ENABLED=0`. Use `-tags goffi_static` for a fully static ELF (no runtime `.so` loading). For Alpine and other musl systems the only change needed is the interpreter: `-ldflags="-I /lib/ld-musl-<arch>.so.1"` (or build natively there) — see [docs/MUSL.md](docs/MUSL.md). See [Linking modes](#linking-modes-linux).
 
 **Windows: C++ exceptions may crash the program** ([#12516](https://github.com/golang/go/issues/12516))
-- Go runtime limitation, not goffi-specific. Go 1.22+ added partial SEH support ([#58542](https://github.com/golang/go/issues/58542)), but edge cases remain.
+- Go runtime limitation, not goffi-specific. Go added partial SEH support in 1.22 ([#58542](https://github.com/golang/go/issues/58542)), but edge cases remain.
 - Workaround: build native libraries with `panic=abort`.
 
 **Apple ARM64: variadic args always go on stack**
@@ -473,6 +472,8 @@ if err != nil {
 | macOS | arm64 | AAPCS64 | CI: tests on a native runner |
 | FreeBSD | amd64 | System V | CI: tests in FreeBSD 14 and 15 VMs |
 | FreeBSD | arm64 | AAPCS64 | CI: cross-compiled build and test build (tests not run yet) |
+| NetBSD | amd64 | System V | CI: tests in a NetBSD 10.2 VM |
+| NetBSD | arm64 | AAPCS64 | CI: cross-compiled build and test build (tests not run yet) |
 | Android | arm64 | AAPCS64 (Bionic) | Guarded preview (API 29+), cross-compiled in CI |
 
 ---
@@ -500,8 +501,10 @@ go test -v ./ffi                       # verbose, auto-detects platform
 | Document | Description |
 |----------|-------------|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical architecture: assembly, ABIs, callbacks, linking |
-| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Benchmarks, optimization strategies, Go 1.26 |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Benchmarks, optimization strategies, cgo overhead changes |
 | [docs/CALLBACK_ABI.md](docs/CALLBACK_ABI.md) | What callback signatures each platform accepts, and the arm64 struct gap |
+| [docs/PLATFORMS.md](docs/PLATFORMS.md) | Full platform matrix: capability tiers, per-row verification, and how coverage compares with purego |
+| [docs/MUSL.md](docs/MUSL.md) | Running on Alpine and other musl systems |
 | [docs/ANDROID.md](docs/ANDROID.md) | Android ARM64 preview ABI + build notes |
 | [docs/ADR-001-userspace-elf-loader.md](docs/ADR-001-userspace-elf-loader.md) | Research: optional pure-Go `.so` loader |
 | [CHANGELOG.md](CHANGELOG.md) | Version history, migration guides |

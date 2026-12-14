@@ -10,7 +10,7 @@
 
 - **Hand-written assembly** for System V AMD64 and AAPCS64; on Windows amd64 the Go runtime's `syscall.SyscallN` builds the Win64 frame
 - **`runtime.cgocall`** for GC-safe Go→C stack switching
-- **`crosscall2`** for safe C→Go callback transitions from any thread (Linux, macOS, FreeBSD); `syscall.NewCallback` on Windows
+- **`crosscall2`** for safe C→Go callback transitions from any thread (Linux, macOS, FreeBSD, NetBSD); `syscall.NewCallback` on Windows
 - **Runtime type validation** via `TypeDescriptor` — no codegen, no reflection
 
 ---
@@ -77,7 +77,7 @@ ffi.PrepareCallInterface(cif, types.DefaultCall,
 
 Since v0.5.6, `syscallArgs` is heap-allocated via `sync.Pool` — goroutine stacks may move during C→Go callbacks (`copystack`), and assembly on g0 holds the args pointer across the call. All ABI-boundary structs use `structs.HostLayout` (Go 1.23+) to guarantee C-compatible memory layout.
 
-Since v0.6.0, `CallFunction` always captures C `errno` inside the assembly trampoline — the only thread-safe window (before `exitsyscall` can migrate the goroutine). Returns `(syscall.Errno, error)`. Uses `__errno_location` (Linux) / `__error` (macOS/FreeBSD) resolved via `//go:cgo_import_dynamic`.
+Since v0.6.0, `CallFunction` always captures C `errno` inside the assembly trampoline — the only thread-safe window (before `exitsyscall` can migrate the goroutine). Returns `(syscall.Errno, error)`. Uses `__errno_location` (Linux) / `__error` (macOS/FreeBSD) / `__errno` (NetBSD) resolved via `//go:cgo_import_dynamic`.
 
 On Windows amd64 the call goes through `syscall.SyscallN` instead (`internal/arch/amd64/call_windows.go`); its second result carries the raw XMM0 bits, which is how float and double results are returned there.
 
@@ -106,7 +106,7 @@ TEXT syscallN(SB), NOSPLIT|NOFRAME, $0
 
 **Win64** — no goffi assembly. `internal/arch/amd64/call_windows.go` packs the arguments into `uintptr` slots (a hidden result pointer first when the result needs one) and calls `syscall.SyscallN`, which loads RCX, RDX, R8, R9 and XMM0–XMM3 from those slots and provides the 32-byte shadow space.
 
-**AAPCS64 ARM64** (`internal/syscall/syscall_arm64.s`, Linux, macOS, Windows and FreeBSD):
+**AAPCS64 ARM64** (`internal/syscall/syscall_arm64.s`, Linux, macOS, Windows, FreeBSD and NetBSD):
 
 ```asm
 // 8 GP registers: X0-X7
@@ -137,7 +137,7 @@ TEXT syscallN(SB), NOSPLIT|NOFRAME, $0
 
 ABI rules for passing structs as arguments depend on size and platform:
 
-### System V AMD64 (Linux, macOS, FreeBSD)
+### System V AMD64 (Linux, macOS, FreeBSD, NetBSD)
 
 Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 
@@ -159,7 +159,7 @@ Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 - **HFA (Homogeneous Floating-point Aggregate)**: one to four floats or doubles (possibly nested) in consecutive V registers if all of them are free; otherwise the whole HFA is copied to the stack and no more V registers are used.
 - **Other composites ≤ 16 bytes**: copied as raw bytes into consecutive X registers — floating-point members included — if enough are free; otherwise copied to the stack, and no more X registers are used.
 - **\> 16 bytes**: copied to memory owned by the caller; a pointer to the copy is passed, so the callee may modify its argument without touching the Go value.
-- **Stack arguments**: Linux, FreeBSD and Windows align each one to at least 8 bytes and widen integers to 64 bits. Apple platforms align a stack argument only to its natural alignment and store exactly its size, so two `int32` or `float` arguments share one 8-byte word; variadic arguments take whole 8-byte slots. Callbacks read their stack arguments with the same rules.
+- **Stack arguments**: Linux, FreeBSD, NetBSD and Windows align each one to at least 8 bytes and widen integers to 64 bits. Apple platforms align a stack argument only to its natural alignment and store exactly its size, so two `int32` or `float` arguments share one 8-byte word; variadic arguments take whole 8-byte slots. Callbacks read their stack arguments with the same rules.
 - **Limits**: the call path copies 56 bytes of stack arguments. `PrepareCallInterface` computes the exact stack size per OS and returns `ErrTooManyArguments` when a call does not fit.
 
 ### End-to-End Testing
@@ -173,7 +173,7 @@ The ABI is verified against real C callers and callees: `TestMain` in `ffi/struc
 - the stack layout: by-value structs of 40, 64 and 96 bytes (webgpu.h shapes), 24 stack words, 9–16 byte structs that must go to the stack whole, nested float structs, too many arguments as an error, in calls and callbacks (`stack_layout_e2e_test.go`); an out-pointer written after the goroutine stack moved (`pointer_contract_e2e_test.go`);
 - callbacks called from C: float arguments and results, stack arguments, foreign threads (`callback_float_e2e_test.go`, `callback_stack_e2e_test.go`, `callback_cthread_test.go`).
 
-The test library is built with `$CC` (default `gcc`; the FreeBSD CI job uses the base system `cc`). The tests skip only on Android (test binaries run on the device), in a `goffi_static` build, or when there is no C compiler for the test's architecture; with `GOFFI_REQUIRE_TESTLIB=1`, which CI sets wherever such a compiler exists, a missing compiler fails the run as well. A library that fails to build or load always fails the run. CI runs them on Linux, macOS and Windows (amd64 and arm64) and on FreeBSD amd64; on windows-11-arm they skip, because the runner only has an x86-64 MinGW compiler.
+The test library is built with `$CC` (default `gcc`; the FreeBSD and NetBSD CI jobs use the base system `cc`). The tests skip only on Android (test binaries run on the device), in a `goffi_static` build, or when there is no C compiler for the test's architecture; with `GOFFI_REQUIRE_TESTLIB=1`, which CI sets wherever such a compiler exists, a missing compiler fails the run as well. A library that fails to build or load always fails the run. CI runs them on Linux, macOS and Windows (amd64 and arm64) and in FreeBSD and NetBSD 10.2 VMs (amd64); on windows-11-arm they skip, because the runner only has an x86-64 MinGW compiler.
 
 ---
 
@@ -390,7 +390,7 @@ A new CIF must be prepared for each unique combination of variadic argument type
 
 ### Platform Differences
 
-**System V AMD64 (Linux, macOS Intel, FreeBSD) and AAPCS64 (Linux, FreeBSD):**  
+**System V AMD64 (Linux, macOS Intel, FreeBSD, NetBSD) and AAPCS64 (Linux, FreeBSD, NetBSD):**
 Variadic arguments go in the same registers as fixed arguments, up to the register count limit. `PrepareVariadicCallInterface` on these platforms is functionally identical to `PrepareCallInterface` — `FixedArgCount` is stored in `CallInterface` but the argument marshalling loop is unchanged.
 
 On System V AMD64 a variadic callee also reads AL, an upper bound on the number of vector registers that hold arguments, to decide whether to save XMM0–XMM7. goffi's trampoline sets AL to 8 on every call, which covers any number of float or double arguments; callees that are not variadic ignore it.
@@ -448,6 +448,8 @@ go run github.com/go-webgpu/goffi/cmd/variadic-test
 | **macOS** | ARM64 | AAPCS64 | Production (tested on M3 Pro) |
 | **FreeBSD** | AMD64 | System V | Production (CI: tests in FreeBSD 14 and 15 VMs) |
 | **FreeBSD** | ARM64 | AAPCS64 | Cross-compiled in CI (build and test build; tests not run yet) |
+| **NetBSD** | AMD64 | System V | Production (CI: tests in a NetBSD 10.2 VM) |
+| **NetBSD** | ARM64 | AAPCS64 | Cross-compiled in CI (build and test build; tests not run yet) |
 | **Linux** | ARM64 | AAPCS64 | Production |
 | **Android** | ARM64 | AAPCS64 (Bionic) | Guarded preview (API 29+, NDK r29) |
 
@@ -474,7 +476,7 @@ go run github.com/go-webgpu/goffi/cmd/variadic-test
 | `internal/arch/arm64/layout.go` | AAPCS64 / Apple argument layout (calls and callbacks) |
 | `internal/arch/arm64/call_arm64.go` | ARM64 argument packing |
 | `internal/syscall/syscall_unix_amd64.s` | System V AMD64 assembly (call + errno capture) |
-| `internal/syscall/syscall_arm64.s` | ARM64 assembly (Linux, macOS, Windows, FreeBSD) |
+| `internal/syscall/syscall_arm64.s` | ARM64 assembly (Linux, macOS, Windows, FreeBSD, NetBSD) |
 | `internal/dl/` | `dlopen` / `dlsym` / `dlerror` bindings (Unix) |
 | `internal/fakecgo/` | cgo runtime for `CGO_ENABLED=0` (Unix) |
 | `ffi/callback_amd64.s`, `ffi/callback_arm64.s` | Callback trampolines and dispatchers |
