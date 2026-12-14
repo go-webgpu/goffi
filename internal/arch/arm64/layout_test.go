@@ -191,27 +191,32 @@ func TestLayoutAppleVariadicUsesEightByteSlots(t *testing.T) {
 }
 
 func TestLayoutStackOverflowIsReported(t *testing.T) {
-	// Sixteen doubles: eight in V registers, eight 8-byte words on the stack,
-	// one more than the call path copies.
-	cif := &types.CallInterface{ArgTypes: repeatTD(types.DoubleTypeDescriptor, 16), ArgCount: 16}
-	need, limit, err := (&Implementation{}).StackArgBytes(cif)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if need != 64 || limit != 56 {
-		t.Errorf("StackArgBytes = (%d, %d), want (64, 56)", need, limit)
+	// Eight doubles in V registers, then 8193 8-byte words on the stack: one
+	// more than the 64 KiB the call path copies. 8192 fit.
+	for _, c := range []struct {
+		n, need int
+	}{{8 + 8192, 65536}, {8 + 8193, 65544}} {
+		cif := &types.CallInterface{ArgTypes: repeatTD(types.DoubleTypeDescriptor, c.n), ArgCount: c.n}
+		need, limit, err := (&Implementation{}).StackArgBytes(cif)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if need != uintptr(c.need) || limit != 65536 {
+			t.Errorf("%d doubles: StackArgBytes = (%d, %d), want (%d, 65536)", c.n, need, limit, c.need)
+		}
 	}
 }
 
 // A CallInterface built by hand has not been checked by PrepareCallInterface,
 // so Execute has to reject arguments that do not fit before it places them.
 func TestExecuteStackOverflowIsAnError(t *testing.T) {
+	const n = 8 + 8193 // 65544 bytes of stack, 8 more than the call path copies
 	cif := &types.CallInterface{
-		ArgTypes:   repeatTD(types.DoubleTypeDescriptor, 16),
-		ArgCount:   16,
+		ArgTypes:   repeatTD(types.DoubleTypeDescriptor, n),
+		ArgCount:   n,
 		ReturnType: types.VoidTypeDescriptor,
 	}
-	vals := make([]float64, 16)
+	vals := make([]float64, n)
 	avalue := make([]unsafe.Pointer, len(vals))
 	for i := range vals {
 		avalue[i] = unsafe.Pointer(&vals[i])
@@ -219,7 +224,7 @@ func TestExecuteStackOverflowIsAnError(t *testing.T) {
 	// captureABI would store through X0, which is 0 here: reaching it faults.
 	fn := unsafe.Pointer(reflect.ValueOf(captureABI).Pointer())
 	_, err := (&Implementation{}).Execute(cif, fn, nil, avalue, 0)
-	if err == nil || !strings.Contains(err.Error(), "need 64 bytes of stack") {
-		t.Errorf("Execute with 64 bytes of stack arguments: err = %v, want the 64-byte stack error", err)
+	if err == nil || !strings.Contains(err.Error(), "need 65544 bytes of stack") {
+		t.Errorf("Execute with 65544 bytes of stack arguments: err = %v, want the 65544-byte stack error", err)
 	}
 }

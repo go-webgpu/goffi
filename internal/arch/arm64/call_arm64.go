@@ -23,14 +23,14 @@ import (
 // by-reference copy makes make panic.
 const maxArgBytes = 1 << 30
 
-// maxStackArgs is the number of 8-byte stack words the call trampoline copies.
-const maxStackArgs = 7
+// smallStackWords is how many stack words a call places without allocating.
+const smallStackWords = 16
 
 // StackArgBytes reports how many bytes of stack the arguments of cif need on
 // this OS and how many the call path supports. PrepareCallInterface uses it
 // to reject calls that do not fit.
 func (i *Implementation) StackArgBytes(cif *types.CallInterface) (need, limit uintptr, err error) {
-	_, need, err = layoutArgs(cif, runtime.GOOS)
+	need, err = stackBytes(cif, runtime.GOOS)
 	return need, maxStackBytes, err
 }
 
@@ -46,13 +46,14 @@ func (i *Implementation) Execute(
 	// ffi.CallFunctionContext has checked that avalue holds a value for every
 	// argument type.
 	var (
-		gpr       [8]uintptr
-		fpr       [8]uint64
-		stackArgs [maxStackArgs]uintptr
-		pinner    runtime.Pinner
+		gpr    [8]uintptr
+		fpr    [8]uint64
+		small  [smallStackWords]uintptr
+		pinner runtime.Pinner
 	)
 	defer pinner.Unpin()
-	stackMem := unsafe.Slice((*byte)(unsafe.Pointer(&stackArgs[0])), maxStackBytes)
+	stack := small[:]
+	stackMem := unsafe.Slice((*byte)(unsafe.Pointer(&small[0])), len(small)*8)
 	gprMem := unsafe.Slice((*byte)(unsafe.Pointer(&gpr[0])), len(gpr)*8)
 
 	placer := newArgPlacer(cif, runtime.GOOS)
@@ -65,14 +66,22 @@ func (i *Implementation) Execute(
 		if err != nil {
 			return 0, err
 		}
-		if placer.stack.Bytes() > maxStackBytes {
-			// Report the whole call, as PrepareCallInterface does.
-			_, need, err := layoutArgs(cif, runtime.GOOS)
+		if placer.stack.Bytes() > uintptr(len(stackMem)) {
+			// More stack than small holds: size the area for the whole call
+			// once, which also reports a call that needs more than the call
+			// path supports, as PrepareCallInterface does.
+			need, err := stackBytes(cif, runtime.GOOS)
 			if err != nil {
 				return 0, err
 			}
-			return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the arm64 call path supports %d",
-				need, maxStackBytes)
+			if need > maxStackBytes {
+				return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the arm64 call path supports %d",
+					need, maxStackBytes)
+			}
+			grown := make([]uintptr, need/8)
+			copy(grown, stack)
+			stack = grown
+			stackMem = unsafe.Slice((*byte)(unsafe.Pointer(&stack[0])), len(stack)*8)
 		}
 		val := avalue[idx]
 
@@ -130,8 +139,8 @@ func (i *Implementation) Execute(
 
 	// Call via our ARM64 syscall wrapper; errnoFn is non-zero on Unix, 0 on Windows.
 	// When errnoFn is 0, the assembly skips errno capture (CBZ).
-	stackWords := int(placer.stack.Bytes() / 8)
-	ret1, ret2, fret, capturedErrno := gosyscall.CallNFloatErrno(uintptr(fn), gpr, fpr, stackArgs, stackWords, r8, errnoFn)
+	stackWords := placer.stack.Bytes() / 8
+	ret1, ret2, fret, capturedErrno := gosyscall.CallNFloatErrno(uintptr(fn), gpr, fpr, stack[:stackWords], r8, errnoFn)
 
 	runtime.KeepAlive(avalue)
 

@@ -160,7 +160,7 @@ Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 - **Other composites ≤ 16 bytes**: copied as raw bytes into consecutive X registers — floating-point members included — if enough are free; otherwise copied to the stack, and no more X registers are used.
 - **\> 16 bytes**: copied to memory owned by the caller; a pointer to the copy is passed, so the callee may modify its argument without touching the Go value.
 - **Stack arguments**: Linux, FreeBSD and Windows align each one to at least 8 bytes and widen integers to 64 bits. Apple platforms align a stack argument only to its natural alignment and store exactly its size, so two `int32` or `float` arguments share one 8-byte word; variadic arguments take whole 8-byte slots. Callbacks read their stack arguments with the same rules.
-- **Limits**: the call path copies 56 bytes of stack arguments. `PrepareCallInterface` computes the exact stack size per OS and returns `ErrTooManyArguments` when a call does not fit.
+- **Limits**: the stack area is sized from the arguments, up to 64 KiB (`arm64.maxStackBytes`), as on amd64. `syscallN` reserves it on the system stack and copies the words from the top down, so a guarded Windows stack grows one page at a time. `PrepareCallInterface` computes the exact stack size per OS and returns `ErrTooManyArguments` when a call does not fit.
 
 ### End-to-End Testing
 

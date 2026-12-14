@@ -18,36 +18,28 @@ func runtime_cgocall(fn uintptr, arg unsafe.Pointer) int32
 // reused, so the move-safe path costs no per-call allocation in steady state.
 var syscallArgsPool = sync.Pool{New: func() any { return new(syscallArgs) }}
 
-// syscallArgs matches the layout expected by syscallN assembly.
-// AAPCS64 uses X0-X7 (8 GPRs) and D0-D7 (8 FPRs) for arguments.
-// Args 9+ (integer) or FP overflow are placed on the stack.
+// syscallArgs is the block syscallN reads its arguments from and writes the
+// results to. AAPCS64 uses X0-X7 and D0-D7 for arguments; the rest go on the
+// stack. syscall_arm64.s reads the fields through go_asm.h, so their offsets
+// are the compiler's.
 //
-// Layout (offsets must match assembly exactly — verified by check_arm64.go):
-//
-//	fn:      0
-//	a1-a8:   8-64    (X0-X7 GP register arguments)
-//	a9-a15:  72-120  (stack spill slots for integer args 9-15)
-//	f1-f8:   128-184 (D0-D7 FP register arguments, as bit patterns)
-//	r1:      192     (X0 integer return)
-//	r2:      200     (X1 integer return, 9-16 byte struct returns)
-//	fr1-fr4: 208-232 (D0-D3 float returns for HFA)
-//	r8:      240     (X8 - large struct return pointer)
-//	errno:   248     (captured C errno value; 0 if errnoFn == 0)
-//	errnoFn: 256     (address of __errno_location/__error; 0 = skip errno capture)
-//
-// NOTE: f1-f8 and fr1-fr4 are raw bit patterns. For float32 values, the
-// lower 32 bits contain the float32 representation (upper 32 bits are ignored).
+// f1-f8 and fr1-fr4 are raw bit patterns. For float32 values, the lower 32
+// bits contain the float32 representation (upper 32 bits are ignored).
 type syscallArgs struct {
-	_                                structs.HostLayout
-	fn                               uintptr
-	a1, a2, a3, a4, a5, a6, a7, a8   uintptr // X0-X7 (offsets 8-64)
-	a9, a10, a11, a12, a13, a14, a15 uintptr // stack spill (offsets 72-120)
-	f1, f2, f3, f4, f5, f6, f7, f8   uintptr // D0-D7 arguments (offsets 128-184)
-	r1, r2                           uintptr // X0-X1 integer returns (offsets 192-200)
-	fr1, fr2, fr3, fr4               uintptr // D0-D3 float returns for HFA (offsets 208-232)
-	r8                               uintptr // X8 - large struct return pointer (offset 240)
-	errno                            uintptr // captured C errno (offset 248)
-	errnoFn                          uintptr // address of __errno_location/__error (offset 256)
+	_                              structs.HostLayout
+	fn                             uintptr
+	a1, a2, a3, a4, a5, a6, a7, a8 uintptr // X0-X7
+	stack                          uintptr // address of the first stack word
+	nstack                         uintptr // number of 8-byte stack words
+	f1, f2, f3, f4, f5, f6, f7, f8 uintptr // D0-D7 arguments
+	r1, r2                         uintptr // X0-X1 integer returns
+	fr1, fr2, fr3, fr4             uintptr // D0-D3 float returns for HFA
+	r8                             uintptr // X8 - large struct return pointer
+	errno                          uintptr // captured C errno
+	errnoFn                        uintptr // address of __errno_location/__error; 0 = skip
+	// words backs stack: the stack arguments are copied here, into the pooled
+	// block, so the caller's slice can live on the goroutine stack.
+	words []uintptr
 }
 
 // syscallN is implemented in syscall_unix_arm64.s
@@ -58,20 +50,34 @@ func syscallN(args unsafe.Pointer)
 // syscallNABI0 is the ABI0 entry point for syscallN
 var syscallNABI0 uintptr
 
-// Call8Float calls a C function with up to 8 integer arguments and 8 float arguments.
-// This is the backward-compatible entry point; for stack spill use CallNFloat.
+// Call8Float calls a C function with up to 8 integer arguments and 8 float
+// arguments and no stack arguments.
 func Call8Float(fn uintptr, gpr [8]uintptr, fpr [8]uint64, r8 uintptr) (r1 uintptr, r2 uintptr, fret [4]uint64) {
-	var sa [7]uintptr
-	return callNFloat(fn, gpr, fpr, sa, 0, r8)
+	r1, r2, fret, _ = CallNFloatErrno(fn, gpr, fpr, nil, r8, 0)
+	return
 }
 
-// CallNFloat calls a C function with up to 8 GP register arguments, 8 FP register
-// arguments, 7 stack-spill slots, and an X8 sret pointer.
-func CallNFloat(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stackArgs [7]uintptr, numStack int, r8 uintptr) (r1 uintptr, r2 uintptr, fret [4]uint64) {
-	return callNFloat(fn, gpr, fpr, stackArgs, numStack, r8)
+// CallNFloat calls a C function with 8 GP and 8 FP register arguments,
+// len(stack) 8-byte stack words and an X8 sret pointer.
+func CallNFloat(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stack []uintptr, r8 uintptr) (r1 uintptr, r2 uintptr, fret [4]uint64) {
+	r1, r2, fret, _ = CallNFloatErrno(fn, gpr, fpr, stack, r8, 0)
+	return
 }
 
-func callNFloat(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stackArgs [7]uintptr, numStack int, r8 uintptr) (r1 uintptr, r2 uintptr, fret [4]uint64) {
+// CallNFloatErrno is like CallNFloat but also captures the C errno value set
+// by the called function. The errno function address (errnoFn) must be the
+// address of __errno_location (Linux/FreeBSD) or __error (macOS), obtained
+// from ErrnoFnAddr(). When errnoFn is 0, errno capture is skipped and the
+// returned errno value is always 0.
+//
+// stack holds the stack words in order: stack[0] is at the stack pointer at
+// the call. syscallN reserves exactly this many words on the system stack, so
+// the caller bounds len(stack).
+//
+// The errno is read inside the assembly trampoline immediately after the C
+// function returns, before the Go runtime can migrate the goroutine to a
+// different OS thread. This is the only safe window for errno capture.
+func CallNFloatErrno(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stack []uintptr, r8 uintptr, errnoFn uintptr) (r1 uintptr, r2 uintptr, fret [4]uint64, cerrno uintptr) {
 	// args holds both the call arguments and the C function's return values.
 	// syscallN runs on g0 and writes the return values back into args after the
 	// call returns. That call can run a callback that re-enters Go and grows this
@@ -83,65 +89,19 @@ func callNFloat(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stackArgs [7]uintptr,
 	// lands, add runtime.Pinner here.
 	args := syscallArgsPool.Get().(*syscallArgs)
 	defer syscallArgsPool.Put(args)
-	*args = syscallArgs{
-		fn: fn,
-		a1: gpr[0], a2: gpr[1], a3: gpr[2], a4: gpr[3],
-		a5: gpr[4], a6: gpr[5], a7: gpr[6], a8: gpr[7],
-		// Stack spill slots
-		a9:  stackArgs[0],
-		a10: stackArgs[1],
-		a11: stackArgs[2],
-		a12: stackArgs[3],
-		a13: stackArgs[4],
-		a14: stackArgs[5],
-		a15: stackArgs[6],
-		// FP arguments
-		f1: uintptr(fpr[0]),
-		f2: uintptr(fpr[1]),
-		f3: uintptr(fpr[2]),
-		f4: uintptr(fpr[3]),
-		f5: uintptr(fpr[4]),
-		f6: uintptr(fpr[5]),
-		f7: uintptr(fpr[6]),
-		f8: uintptr(fpr[7]),
-		r8: r8, // X8 for large struct returns
+
+	words := args.words
+	if cap(words) < len(stack) {
+		words = make([]uintptr, len(stack))
 	}
-	_ = numStack // informational; assembly always pushes all 7 stack slots
+	words = words[:len(stack)]
+	copy(words, stack)
 
-	runtime_cgocall(syscallNABI0, unsafe.Pointer(args))
-
-	r1 = args.r1
-	r2 = args.r2
-	fret[0] = uint64(args.fr1)
-	fret[1] = uint64(args.fr2)
-	fret[2] = uint64(args.fr3)
-	fret[3] = uint64(args.fr4)
-	return
-}
-
-// CallNFloatErrno is like CallNFloat but also captures the C errno value set
-// by the called function. The errno function address (errnoFn) must be the
-// address of __errno_location (Linux/FreeBSD) or __error (macOS), obtained
-// from ErrnoFnAddr(). When errnoFn is 0, errno capture is skipped and the
-// returned errno value is always 0.
-//
-// The errno is read inside the assembly trampoline immediately after the C
-// function returns, before the Go runtime can migrate the goroutine to a
-// different OS thread. This is the only safe window for errno capture.
-func CallNFloatErrno(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stackArgs [7]uintptr, numStack int, r8 uintptr, errnoFn uintptr) (r1 uintptr, r2 uintptr, fret [4]uint64, cerrno uintptr) {
-	args := syscallArgsPool.Get().(*syscallArgs)
-	defer syscallArgsPool.Put(args)
 	*args = syscallArgs{
 		fn: fn,
 		a1: gpr[0], a2: gpr[1], a3: gpr[2], a4: gpr[3],
 		a5: gpr[4], a6: gpr[5], a7: gpr[6], a8: gpr[7],
-		a9:      stackArgs[0],
-		a10:     stackArgs[1],
-		a11:     stackArgs[2],
-		a12:     stackArgs[3],
-		a13:     stackArgs[4],
-		a14:     stackArgs[5],
-		a15:     stackArgs[6],
+		nstack:  uintptr(len(words)),
 		f1:      uintptr(fpr[0]),
 		f2:      uintptr(fpr[1]),
 		f3:      uintptr(fpr[2]),
@@ -152,8 +112,13 @@ func CallNFloatErrno(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stackArgs [7]uin
 		f8:      uintptr(fpr[7]),
 		r8:      r8,
 		errnoFn: errnoFn,
+		words:   words,
 	}
-	_ = numStack
+	if len(words) > 0 {
+		// The address of heap memory that args.words keeps alive and that the
+		// GC does not move; syscallN copies the words before the C call.
+		args.stack = uintptr(unsafe.Pointer(unsafe.SliceData(words)))
+	}
 
 	runtime_cgocall(syscallNABI0, unsafe.Pointer(args))
 
