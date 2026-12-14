@@ -468,3 +468,94 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
     cb();
     *out = v;
 }
+
+// C calls a Go callback that returns a struct, and stores what it got (#144).
+// The C compiler decides where each part of the result comes back: RAX and
+// RDX, XMM0 and XMM1, or a buffer whose address goes first in RDI, which
+// shifts the arguments by one register.
+struct ret_i32x2 { int32_t a, b; };
+struct ret_i64x2 { int64_t a, b; };
+struct ret_f64x2 { double a, b; };
+struct ret_f32x3 { float a, b, c; };
+struct ret_i64_f64 { int64_t a; double b; };
+struct ret_f64_i64 { double a; int64_t b; };
+struct ret_f32_i32_f64 { float a; int32_t b; double c; };
+struct ret_u8x3 { uint8_t a, b, c; };
+struct ret_i64x3 { int64_t a, b, c; };
+struct ret_mix40 { double a; int32_t b; float c; int64_t d; uint8_t e; double f; };
+
+void cb_ret_i32x2(struct ret_i32x2 (*f)(int32_t), int32_t x, struct ret_i32x2 *out) { *out = f(x); }
+void cb_ret_i64x2(struct ret_i64x2 (*f)(int64_t), int64_t x, struct ret_i64x2 *out) { *out = f(x); }
+void cb_ret_f64x2(struct ret_f64x2 (*f)(double), double x, struct ret_f64x2 *out) { *out = f(x); }
+void cb_ret_f32x3(struct ret_f32x3 (*f)(float), float x, struct ret_f32x3 *out) { *out = f(x); }
+void cb_ret_i64_f64(struct ret_i64_f64 (*f)(int64_t), int64_t x, struct ret_i64_f64 *out) { *out = f(x); }
+void cb_ret_f64_i64(struct ret_f64_i64 (*f)(int64_t), int64_t x, struct ret_f64_i64 *out) { *out = f(x); }
+void cb_ret_f32_i32_f64(struct ret_f32_i32_f64 (*f)(int64_t), int64_t x, struct ret_f32_i32_f64 *out) { *out = f(x); }
+void cb_ret_u8x3(struct ret_u8x3 (*f)(int64_t), int64_t x, struct ret_u8x3 *out) { *out = f(x); }
+// Over 16 bytes: returned through a buffer of the caller's, with all six
+// integer argument registers taken so the last argument goes on the stack.
+void cb_ret_i64x3(struct ret_i64x3 (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t),
+                  struct ret_i64x3 *out) {
+    *out = f(1, 2, 3, 4, 5, 6);
+}
+void cb_ret_mix40(struct ret_mix40 (*f)(int64_t, double), int64_t x, double y, struct ret_mix40 *out) {
+    *out = f(x, y);
+}
+
+// C calls closures made by NewClosure from descriptors, with layouts Go types
+// can't express: a packed struct (5 bytes, alignment 1; its fields are
+// aligned, so it is passed in a register, psABI §3.2.3) and a
+// 32-byte-aligned struct passed and returned in memory, after enough
+// arguments that it and the last ones go on the stack.
+struct __attribute__((packed)) pk5 { int32_t value; uint8_t tag; };
+struct __attribute__((aligned(32))) al32 { int64_t a; double b; };
+
+void cl_call_packed(struct pk5 (*f)(int32_t, struct pk5, double), struct pk5 *out) {
+    struct pk5 p = {-100000, 7};
+    *out = f(3, p, 0.5);
+}
+void cl_call_aligned(struct al32 (*f)(int64_t, int64_t, int64_t, int64_t, int64_t,
+                                      struct al32, int64_t, double),
+                     struct al32 *out) {
+    struct al32 s = {-9, 2.25};
+    *out = f(1, 2, 3, 4, 5, s, 6, 1.5);
+}
+int64_t cl_call_narrow(int8_t (*f)(int8_t, uint16_t), uint8_t (*g)(void)) {
+    return (int64_t)f(-3, 60000) * 1000 + g();
+}
+
+// Callbacks with HFAs and structs that run out of registers (#144). On arm64
+// an HFA takes one V register per element and goes to the stack whole when
+// too few are left, a struct over 16 bytes is passed as a pointer to a copy,
+// and a struct that needs more X registers than are left goes to the stack.
+struct hfa_d4 { double a, b, c, d; };
+struct hfa_f3 { float a, b, c; };
+struct big_i64x3 { int64_t a, b, c; };
+
+double cb_call_hfa(double (*f)(struct hfa_d4, struct hfa_f3, struct big_i64x3, int32_t)) {
+    struct hfa_d4 d = {1.5, 2.5, 3.5, 4.5};
+    struct hfa_f3 s = {0.25f, 0.5f, 0.75f};
+    struct big_i64x3 b = {10, 20, 30};
+    return f(d, s, b, -7);
+}
+double cb_call_hfa_spill(double (*f)(double, double, double, double, double, double,
+                                     struct hfa_d4, double)) {
+    struct hfa_d4 d = {10, 20, 30, 40};
+    return f(1, 2, 3, 4, 5, 6, d, 7);
+}
+int64_t cb_call_struct_spill(int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
+                                          int64_t, struct pair_i64, int32_t)) {
+    struct pair_i64 p = {100, 200};
+    return f(1, 2, 3, 4, 5, 6, 7, p, 8);
+}
+void cb_ret_hfa_d4(struct hfa_d4 (*f)(double), double x, struct hfa_d4 *out) { *out = f(x); }
+void cb_ret_hfa_f3(struct hfa_f3 (*f)(float), float x, struct hfa_f3 *out) { *out = f(x); }
+
+// #143: a packed struct with a misaligned int has class MEMORY, so C passes
+// it on the stack and returns it through a buffer; a closure described by
+// its descriptor reads it from there.
+struct __attribute__((packed)) pk_ci { char c; int32_t i; };
+void cl_call_packed_misaligned(struct pk_ci (*f)(int64_t, struct pk_ci, int64_t), struct pk_ci *out) {
+    struct pk_ci p = {'q', -123456};
+    *out = f(11, p, 22);
+}
