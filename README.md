@@ -59,6 +59,8 @@ go get github.com/go-webgpu/goffi
 
 ### Requirements
 
+goffi requires **Go 1.27 or newer** (the `go` line in `go.mod`).
+
 goffi builds under **both** `CGO_ENABLED=0` and `CGO_ENABLED=1`. `CGO_ENABLED=0` needs no C compiler and is the recommended mode for the gogpu ecosystem and most users. The Go toolchain enables cgo by default when it finds a C compiler (check `go env CGO_ENABLED`), so set `CGO_ENABLED=0` explicitly if you want that mode.
 
 ```bash

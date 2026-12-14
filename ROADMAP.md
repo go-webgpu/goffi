@@ -271,7 +271,7 @@ GObject (GValue, the type system, reference counting) belongs to the binding lay
 **Platform Support**: see the table in [README.md](README.md#platform-support) — how each target is verified (native CI runner, FreeBSD VM, cross-compile, preview).
 
 **Requirements**:
-- ✅ Go 1.25+ (the `go` line in `go.mod`)
+- ✅ Go 1.27+ (the `go` line in `go.mod`)
 - ✅ `CGO_ENABLED=0` (recommended, no C compiler) or `CGO_ENABLED=1` — on Linux and FreeBSD the latter does not yet link together with other cgo code ([#72](https://github.com/go-webgpu/goffi/issues/72))
 
 **Documentation**:

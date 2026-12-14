@@ -2,13 +2,14 @@ name: CI
 
 # Testing strategy:
 # - Tests run natively on Linux, Windows and macOS, each on amd64 and arm64,
-#   with CGO_ENABLED=0 (fakecgo) and CGO_ENABLED=1, on Go 1.25 (go.mod
-#   minimum) and Go stable; Go tip runs as an informational job
+#   with CGO_ENABLED=0 (fakecgo) and CGO_ENABLED=1, on Go 1.27 (the go.mod
+#   minimum, pinned with GOTOOLCHAIN=local); Go tip runs as an informational
+#   job
 # - Linux also runs the opt-in cgo dl bridge (-tags goffi_cgo_dl) in every
 #   link mode, against older glibc, and next to other cgo code (#72)
 # - Other targets are cross-compiled and linted via GOOS/GOARCH (Android in
 #   its informational android-cross job)
-# - Go 1.25+ required (matches go.mod requirement)
+# - Go 1.27+ required (matches go.mod requirement)
 #
 # Branch strategy (GitHub Flow): short-lived branches, pull requests into
 # main; main is protected and must pass "CI Success".
@@ -37,6 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: 0  # goffi uses fakecgo with build tag !cgo
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -44,7 +46,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Download dependencies
@@ -69,6 +71,8 @@ jobs:
   lint-targets:
     name: Lint - ${{ matrix.goos }}/${{ matrix.goarch }} (cgo=${{ matrix.cgo }}${{ matrix.tags && format(', -tags {0}', matrix.tags) || '' }})
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +95,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Run golangci-lint
@@ -112,6 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: 0  # goffi is zero-CGO library
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -119,7 +124,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Check formatting
@@ -158,6 +163,7 @@ jobs:
     needs: [lint, formatting]
     env:
       CGO_ENABLED: 0
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -165,7 +171,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Check platform matrix
@@ -208,6 +214,8 @@ jobs:
     name: purego coexistence (-tags nofakecgo)
     runs-on: ubuntu-latest
     needs: [lint, formatting]
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -217,7 +225,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache-dependency-path: goffi/go.sum
 
       - name: Build and run a program importing goffi and purego together
@@ -286,9 +294,9 @@ jobs:
           grep -q COEXIST-OK out.txt
 
   # Android arm64/API 29+ source, ABI, cgo-mode, and ELF regression checks.
-  # Keep both supported Go patch lines: runtime/cgo startup and TLS details
-  # are part of this platform contract, so a single floating toolchain is not
-  # sufficient evidence.
+  # The Go line is pinned to the audited patch release: runtime/cgo startup
+  # and TLS details are part of this platform contract, so the script below
+  # fails closed on any other toolchain.
   #
   # Informational, not a merge gate: Android is a preview platform (README,
   # docs/ANDROID.md), not production code. A failure here is visible on the PR
@@ -301,10 +309,12 @@ jobs:
     name: Android arm64 (Go ${{ matrix.go }})
     runs-on: ubuntu-latest
     needs: [lint, formatting]
+    env:
+      GOTOOLCHAIN: local
     strategy:
       fail-fast: false
       matrix:
-        go: ['1.25.12', '1.26.5']
+        go: ['1.27.5']
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -336,7 +346,7 @@ jobs:
         run: scripts/check-android-arm64.sh
 
       - name: Lint android/arm64
-        if: matrix.go == '1.26.5'
+        if: matrix.go == '1.27.5'
         uses: golangci/golangci-lint-action@v8
         env:
           GOOS: android
@@ -360,6 +370,7 @@ jobs:
       id-token: write  # Required for Codecov OIDC tokenless upload
     env:
       CGO_ENABLED: ${{ matrix.cgo }}
+      GOTOOLCHAIN: local
       # The C-backed end-to-end tests (ffi/testdata/structtest.c: struct,
       # variadic and callback float ABI) build their library with the runner's
       # C compiler. Require one for the runner's own architecture wherever it
@@ -383,7 +394,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
           cache-dependency-path: go.sum
 
@@ -514,60 +525,15 @@ jobs:
           verbose: true
 
   # NOTE: Race detection requires CGO_ENABLED=1, so the cgo=1 entries of the
-  # test and test-go-stable matrices also run the suite with -race (real
-  # runtime/cgo path). fakecgo (CGO_ENABLED=0) is gated by `//go:build !cgo`
-  # and therefore not compiled in cgo mode.
-
-  # Benchmarks - Performance validation (Linux only - reference platform)
-  # The test job pins Go 1.25, the minimum in go.mod. fakecgo and the
-  # assembly depend on runtime and compiler internals that change between
-  # releases, so the suite also runs on the current stable Go.
-  test-go-stable:
-    name: Test - Go stable - ${{ matrix.os }} (cgo=${{ matrix.cgo }})
-    runs-on: ${{ matrix.os }}
-    needs: [lint, formatting]
-    env:
-      CGO_ENABLED: ${{ matrix.cgo }}
-      GOFFI_REQUIRE_TESTLIB: ${{ matrix.os != 'windows-11-arm' && '1' || '' }} # see the test job
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
-        cgo: ['0', '1']
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: stable
-          cache: true
-          cache-dependency-path: go.sum
-
-      - name: Run tests
-        shell: bash
-        run: |
-          go version
-          go test -count=1 ./...
-
-      # See the race step in the test job.
-      - name: Run tests with the race detector (cgo=1)
-        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm'
-        shell: bash
-        run: go test -race -count=1 ./...
-
-      - name: Run tests with external and internal linking (CGO_ENABLED=1)
-        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm' && runner.os != 'Linux' # see the test job
-        shell: bash
-        run: |
-          failed=""
-          go test -count=1 -ldflags=-linkmode=external ./... || failed="$failed external"
-          go test -count=1 -ldflags=-linkmode=internal ./... || failed="$failed internal"
-          if [ -n "$failed" ]; then
-            echo "FAIL (-linkmode):$failed"
-            exit 1
-          fi
+  # test matrix also run the suite with -race (real runtime/cgo path).
+  # fakecgo (CGO_ENABLED=0) is gated by `//go:build !cgo` and therefore not
+  # compiled in cgo mode.
+  #
+  # The test job pins Go 1.27, the go.mod minimum and the only supported
+  # release. fakecgo and the assembly depend on runtime and compiler
+  # internals that change between releases, so the job runs with
+  # GOTOOLCHAIN=local on one leg; the next Go release joins the matrix when
+  # it ships.
 
   # goffi in one program with other code that calls C (#72): purego and an
   # ordinary cgo package, in every link mode (scripts/run-linktest.sh). On
@@ -580,11 +546,13 @@ jobs:
     name: Link compat - ${{ matrix.os }} - Go ${{ matrix.go }}
     runs-on: ${{ matrix.os }}
     needs: [lint, formatting]
+    env:
+      GOTOOLCHAIN: local
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
-        go: ['1.25', 'stable']
+        go: ['1.27']
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -611,11 +579,12 @@ jobs:
       CGO_ENABLED: '1'
       GOFLAGS: -tags=goffi_cgo_dl
       GOFFI_REQUIRE_TESTLIB: '1' # see the test job
+      GOTOOLCHAIN: local
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        go: ['1.25', 'stable']
+        go: ['1.27']
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -657,6 +626,7 @@ jobs:
     env:
       CGO_ENABLED: '1'
       GOFFI_REQUIRE_TESTLIB: '1' # see the test job
+      GOTOOLCHAIN: local
       # The steps run as root over a checkout the runner owns, so git refuses
       # the VCS status that go build stamps (TestMuslInterpArtifacts builds).
       GOFLAGS: -buildvcs=false
@@ -684,7 +654,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
           cache-dependency-path: go.sum
 
@@ -712,6 +682,8 @@ jobs:
     name: Tag conflict - goffi_static + goffi_cgo_dl - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     needs: [lint, formatting]
+    env:
+      GOTOOLCHAIN: local
     strategy:
       fail-fast: false
       matrix:
@@ -723,7 +695,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Build with both tags must fail, naming the conflict
@@ -760,38 +732,27 @@ jobs:
       fail-fast: false
       matrix:
         release: ['15.1', '14.5']
-        go: ['1.25', 'stable']
+        go: ['1.27.5']
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Same meaning as setup-go's go-version in the other jobs: the newest
-      # 1.25.x patch release, or the newest stable release.
+      # The Go line is pinned to the 1.27.x patch and GOTOOLCHAIN=local is
+      # passed into the VM; bump the matrix entry when the next 1.27.x is
+      # checked.
       - name: Resolve Go version
         id: go
         shell: bash
-        run: |
-          if [ '${{ matrix.go }}' = stable ]; then
-            v=$(curl -fsSL 'https://go.dev/dl/?mode=json' | jq -r '[.[] | select(.stable)][0].version')
-          else
-            v=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg p 'go${{ matrix.go }}.' \
-              '[.[] | select(.stable and (.version | startswith($p)))]
-               | sort_by(.version | ltrimstr($p) | tonumber) | last | .version')
-          fi
-          if [ -z "$v" ] || [ "$v" = null ]; then
-            echo "no Go release found for ${{ matrix.go }}"
-            exit 1
-          fi
-          echo "Go: $v"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+        run: echo "version=go${{ matrix.go }}" >> "$GITHUB_OUTPUT"
 
       - name: Test in FreeBSD ${{ matrix.release }}
         uses: vmactions/freebsd-vm@v1.5.9
         env:
           GO_VERSION: ${{ steps.go.outputs.version }}
+          GOTOOLCHAIN: local
         with:
           release: ${{ matrix.release }}
-          envs: GO_VERSION
+          envs: GO_VERSION GOTOOLCHAIN
           prepare: |
             fetch -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.freebsd-amd64.tar.gz"
             rm -rf /usr/local/go
@@ -799,8 +760,8 @@ jobs:
           run: sh scripts/test-freebsd-vm.sh
 
   # NetBSD has no hosted runner; runtime evidence comes from a VM, the same
-  # way it does for FreeBSD. The matrix starts with NetBSD 10.2 on the go.mod
-  # minimum and stable; add more releases once the support settles.
+  # way it does for FreeBSD. The matrix pins the go.mod minimum (1.27.5); add
+  # more releases once the support settles.
   test-netbsd:
     name: Test - NetBSD ${{ matrix.release }} - Go ${{ matrix.go }}
     runs-on: ubuntu-latest
@@ -810,38 +771,27 @@ jobs:
       fail-fast: false
       matrix:
         release: ['10.2']
-        go: ['1.25', 'stable']
+        go: ['1.27.5']
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Same meaning as setup-go's go-version in the other jobs: the newest
-      # 1.25.x patch release, or the newest stable release.
+      # The Go line is pinned to the 1.27.x patch and GOTOOLCHAIN=local is
+      # passed into the VM; bump the matrix entry when the next 1.27.x is
+      # checked.
       - name: Resolve Go version
         id: go
         shell: bash
-        run: |
-          if [ '${{ matrix.go }}' = stable ]; then
-            v=$(curl -fsSL 'https://go.dev/dl/?mode=json' | jq -r '[.[] | select(.stable)][0].version')
-          else
-            v=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg p 'go${{ matrix.go }}.' \
-              '[.[] | select(.stable and (.version | startswith($p)))]
-               | sort_by(.version | ltrimstr($p) | tonumber) | last | .version')
-          fi
-          if [ -z "$v" ] || [ "$v" = null ]; then
-            echo "no Go release found for ${{ matrix.go }}"
-            exit 1
-          fi
-          echo "Go: $v"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+        run: echo "version=go${{ matrix.go }}" >> "$GITHUB_OUTPUT"
 
       - name: Test in NetBSD ${{ matrix.release }}
         uses: vmactions/netbsd-vm@v1.5.3
         env:
           GO_VERSION: ${{ steps.go.outputs.version }}
+          GOTOOLCHAIN: local
         with:
           release: ${{ matrix.release }}
-          envs: GO_VERSION
+          envs: GO_VERSION GOTOOLCHAIN
           prepare: |
             mkdir -p /usr/local
             ftp -o /tmp/go.tar.gz "https://go.dev/dl/${GO_VERSION}.netbsd-amd64.tar.gz"
@@ -899,12 +849,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, runner: ubuntu-latest,      go: '1.25' }
-          - { arch: amd64, runner: ubuntu-latest,      go: stable }
-          - { arch: arm64, runner: ubuntu-24.04-arm,   go: '1.25' }
-          - { arch: arm64, runner: ubuntu-24.04-arm,   go: stable }
+          - { arch: amd64, runner: ubuntu-latest,      go: '1.27' }
+          - { arch: arm64, runner: ubuntu-24.04-arm,   go: '1.27' }
     env:
       CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
       # Fail unless the probe ran through the kernel's PT_INTERP resolver
       # (docker or chroot), never through the ld-musl fallback alone.
       GOFFI_MUSL_REQUIRE_INTERP: '1'
@@ -925,6 +874,7 @@ jobs:
     needs: [lint, formatting]
     env:
       CGO_ENABLED: 0  # goffi is zero-CGO library
+      GOTOOLCHAIN: local
       GOOS: linux
       GOARCH: amd64
     steps:
@@ -934,7 +884,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Download dependencies
@@ -969,6 +919,8 @@ jobs:
     name: Quality Gate
     needs: test
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -976,7 +928,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
 
       - name: Download coverage reports
         uses: actions/download-artifact@v4
@@ -1043,6 +995,7 @@ jobs:
         arch: [amd64, arm64]
     env:
       CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -1050,7 +1003,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: true
 
       - name: Build probe binaries
@@ -1094,7 +1047,7 @@ jobs:
     name: CI Success
     # android-cross is deliberately absent: Android is a preview platform
     # (see the note above the android-cross job).
-    needs: [lint, lint-targets, formatting, platform-matrix, purego-coexistence, test, test-go-stable, test-cgo-dl, test-older-glibc, link-compat, tag-conflict, test-freebsd, test-netbsd, musl-alpine, benchmarks, quality-gate, elf-linking]
+    needs: [lint, lint-targets, formatting, platform-matrix, purego-coexistence, test, test-cgo-dl, test-older-glibc, link-compat, tag-conflict, test-freebsd, test-netbsd, musl-alpine, benchmarks, quality-gate, elf-linking]
     runs-on: ubuntu-latest
     if: success()
     steps:
@@ -1111,8 +1064,8 @@ jobs:
           echo "✅ purego coexistence: PASSED (-tags nofakecgo)"
           echo "✅ Tests: PASSED (CGO_ENABLED=0 and CGO_ENABLED=1)"
           echo "   - Linux AMD64 + ARM64, Windows AMD64 + ARM64, macOS ARM64 + AMD64"
-          echo "   - Go 1.25 (go.mod minimum) and Go stable"
-          echo "✅ goffi_cgo_dl: PASSED (cgo dl bridge on Linux AMD64 + ARM64, Go 1.25 and stable, -race, external and internal linking)"
+          echo "   - Go 1.27 (go.mod minimum, GOTOOLCHAIN=local)"
+          echo "✅ goffi_cgo_dl: PASSED (cgo dl bridge on Linux AMD64 + ARM64, Go 1.27, -race, external and internal linking)"
           echo "   - against glibc 2.35 (ubuntu:22.04) and 2.28 (almalinux:8) with gcc"
           echo "✅ Link compat: PASSED (goffi + cgo package + purego in every link mode; Linux under -tags goffi_cgo_dl)"
           echo "✅ Tag conflict: PASSED (goffi_static + goffi_cgo_dl fails to build)"
