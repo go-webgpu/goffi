@@ -13,9 +13,11 @@ import (
 )
 
 // maxWindowsSlots is the number of argument slots (RCX, RDX, R8, R9 and the
-// stack slots) the Windows call path accepts: syscall.SyscallN's limit on Go
-// 1.25 and 1.26 (runtime maxArgs). Win32 has functions with 14 parameters
-// (CreateFontW) and more; the fixed array stays on the goroutine stack.
+// stack slots) the Windows call path accepts. 42 is goffi's own cap: it was
+// syscall.SyscallN's fixed limit on Go 1.25 and 1.26 (runtime maxArgs), and
+// Go 1.27 passes the arguments as a slice instead. Win32 has functions with
+// 14 parameters (CreateFontW) and more; the fixed array stays on the
+// goroutine stack.
 const maxWindowsSlots = 42
 
 // Execute implements arch.FunctionCaller for Windows AMD64.
