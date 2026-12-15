@@ -56,10 +56,11 @@ are reproducible without a device:
 ANDROID_NDK_HOME=/path/to/android-ndk-r29 scripts/check-android-arm64.sh
 ```
 
-The audited source/ABI matrix is Go 1.25.12 and Go 1.26.5 with Android NDK
-r29 (`29.0.14206865`). Keep both Go lines in CI when runtime startup files or
-TLS offsets change upstream. Passing this probe is not physical-device
-startup evidence.
+The audited source/ABI line is the Go toolchain that
+`scripts/check-android-arm64.sh` accepts (its fail-closed gate names the exact
+version) with Android NDK r29 (`29.0.14206865`). Re-audit and extend the
+check when runtime startup files or TLS offsets change upstream. Passing this
+probe is not physical-device startup evidence.
 
 In CI the probe runs on every pull request (`Android arm64 (Go …)` jobs), but
 while Android is a preview it is informational: a failure shows on the PR and
