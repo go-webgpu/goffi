@@ -16,8 +16,17 @@ func runtime_cgocall(fn uintptr, arg unsafe.Pointer) int32
 // syscallArgsPool recycles the per-call argument/return block. The block must
 // live in non-moving memory (see CallNFloatErrno): pooling keeps it
 // heap-resident and reused, so the move-safe path costs no per-call allocation
-// in steady state.
-var syscallArgsPool = sync.Pool{New: func() any { return new(syscallArgs) }}
+// in steady state. A block the pool makes anew carries the space for a call's
+// stack words (small), so refilling the pool after a collection emptied it is
+// one allocation, made inside the pool, whatever the call passes on the stack.
+var syscallArgsPool = sync.Pool{New: func() any {
+	a := new(syscallArgs)
+	a.words = a.small[:0]
+	return a
+}}
+
+// smallStackWords is how many stack words the block itself holds.
+const smallStackWords = 16
 
 // syscallArgs matches the layout expected by syscallN assembly.
 //
@@ -46,8 +55,10 @@ type syscallArgs struct {
 
 	// words backs stack: the stack arguments are copied here, into the pooled
 	// heap block, so syscallN reads them from memory that does not move. It
-	// is not part of the layout syscallN sees.
+	// is small until a call needs more. Neither is part of the layout syscallN
+	// sees.
 	words []uintptr
+	small [smallStackWords]uintptr
 }
 
 // syscallN is implemented in syscall_unix_amd64.s
@@ -104,7 +115,6 @@ func CallNFloatErrno(fn uintptr, gpr [6]uintptr, sse [8]float64, stack []uintptr
 		words = make([]uintptr, len(stack))
 	}
 	words = words[:len(stack)]
-	copy(words, stack)
 
 	*args = syscallArgs{
 		fn: fn,
@@ -122,6 +132,8 @@ func CallNFloatErrno(fn uintptr, gpr [6]uintptr, sse [8]float64, stack []uintptr
 		errnoFn: errnoFn,
 		words:   words,
 	}
+	// After the assignment, which zeroes small: words may be small.
+	copy(words, stack)
 	if len(words) > 0 {
 		// The address of heap memory that args.words keeps alive and that the
 		// GC does not move; syscallN copies the words before the C call.

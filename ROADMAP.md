@@ -3,7 +3,7 @@
 > **Strategic Approach**: Build production-ready Zero-CGO FFI with benchmarked performance
 > **Philosophy**: Performance first, usability second, platform coverage third
 
-**Last Updated**: 2026-11-01 | **Current Version**: v0.6.8 | **Strategy**: Benchmarks → Callbacks → ARM64 → Runtime → ABI → v1.0 LTS | **Next**: v0.6.9 (`CGO_ENABLED=1` link fix, [#72](https://github.com/go-webgpu/goffi/issues/72)) → v0.7.0 (ergonomic API) → v1.0.0 LTS. Live plan: [milestones](https://github.com/go-webgpu/goffi/milestones)
+**Last Updated**: 2026-12-14 | **Current Version**: v0.6.9 | **Strategy**: Benchmarks → Callbacks → ARM64 → Runtime → ABI → v1.0 LTS | **Next**: v0.6.10 (patch: the rest of the [#137](https://github.com/go-webgpu/goffi/issues/137) split batch) → v0.7.0 (ergonomic API) → v1.0.0 LTS. Live plan: [milestones](https://github.com/go-webgpu/goffi/milestones)
 
 ---
 
@@ -67,9 +67,9 @@ v0.5.3-v0.5.6 ✅ RELEASED 2026-05-28 … 2026-07-05
          ↓ (errno)
 v0.6.0 (ERRNO ALWAYS-CAPTURE, BREAKING) ✅ RELEASED 2026-07-12
          ↓ (Android preview, Windows floats, static profile, ABI fixes)
-v0.6.1-v0.6.8 ✅ RELEASED 2026-07-21 … 2026-11-01
-         ↓ (CGO_ENABLED=1 link fix)
-v0.6.9 (PATCH) → next
+v0.6.1-v0.6.9 ✅ RELEASED 2026-07-21 … 2026-12-14
+         ↓ (the rest of the #137 split batch)
+v0.6.10 (PATCH) → next
          ↓ (ergonomic API, arm32, host profiles)
 v0.7.0 (ERGONOMIC API) → next minor
          ↓ (community adoption + validation)
@@ -216,10 +216,17 @@ v1.0.0 LTS → Long-term support release (2027 Q1)
 - Unix amd64: no crash when a goroutine exits locked to its thread after a call ([#108](https://github.com/go-webgpu/goffi/issues/108))
 - Documented: a Go address stays pointer-typed all the way to `avalue`, binding wrappers included
 
-**v0.6.9** = Patch (planned, [milestone](https://github.com/go-webgpu/goffi/milestones))
-- Linux and FreeBSD: `CGO_ENABLED=1` binaries that also contain other cgo code, or are linked externally (`-linkmode=external`, `c-shared`, `c-archive`), fail to link ([#72](https://github.com/go-webgpu/goffi/issues/72)). The approach is discussed in the RFC [#104](https://github.com/go-webgpu/goffi/issues/104) before anything is implemented
-- arm64 and Windows amd64: stack-argument area sized from the arguments instead of the fixed 7 and 9 words
-- Further fixes accumulate here
+**v0.6.9** = Correctness and platform hardening ✅ RELEASED (2026-12-14)
+- Linux: a `CGO_ENABLED=1` binary that also contains other cgo code, or is linked externally (`-linkmode=external`, `c-shared`, `c-archive`), links again with `-tags goffi_cgo_dl` ([#72](https://github.com/go-webgpu/goffi/issues/72), decided in the RFC [#104](https://github.com/go-webgpu/goffi/issues/104), [#118](https://github.com/go-webgpu/goffi/pull/118)). The default profile stays on the pure-Go stubs and the internal linker
+- NetBSD amd64 and arm64 — the dlopen family, errno, callback trampolines as code, and the full suite in a NetBSD 10.2 VM — carried forward from [#88](https://github.com/go-webgpu/goffi/pull/88) by @unxed ([#142](https://github.com/go-webgpu/goffi/pull/142)); the platform matrix moves to `scripts/check-platforms.sh` and [docs/PLATFORMS.md](docs/PLATFORMS.md)
+- System V amd64: scalar arguments skip the struct classification path ([#119](https://github.com/go-webgpu/goffi/pull/119)); variadic callees are told XMM0–XMM7 may hold arguments ([#120](https://github.com/go-webgpu/goffi/pull/120))
+- Windows amd64: `types.CDecl` resolves to Win64, the errno result carries `GetLastError`, calls take up to 42 argument slots ([#133](https://github.com/go-webgpu/goffi/pull/133)); the first argument slots stay on the stack ([#126](https://github.com/go-webgpu/goffi/pull/126))
+- fakecgo: the trampolines reserve the callees' argument spill slots — `threadentry` on amd64 ([#123](https://github.com/go-webgpu/goffi/issues/123), [#162](https://github.com/go-webgpu/goffi/pull/162)) and the arm64 trampolines ([#163](https://github.com/go-webgpu/goffi/pull/163)); arm64 arguments are placed without a per-call layout allocation ([#125](https://github.com/go-webgpu/goffi/pull/125))
+- `-tags nofakecgo` without a cgo runtime returns `ErrNoCgoRuntime` instead of crashing ([#132](https://github.com/go-webgpu/goffi/pull/132)); type descriptors that cannot describe a C type are rejected with a `*TypeValidationError` ([#131](https://github.com/go-webgpu/goffi/pull/131))
+- Minimum Go version raised to the next supported release ([#164](https://github.com/go-webgpu/goffi/pull/164)); the README Requirements line states it
+
+**v0.6.10** = Patch: the rest of the [#137](https://github.com/go-webgpu/goffi/issues/137) split batch (planned, [milestone](https://github.com/go-webgpu/goffi/milestones))
+- Still in review: dlopen/dlsym argument blocks off the goroutine stack, packed structs with unaligned members, faster callbacks, the descriptor follow-ups, the docs and the fix/perf PRs (#129, #130, #134, #135, #136, #140, #145, #146, #147, #154, #158, #159, #161)
 
 **v0.7.0** = Ergonomic API (planned, [milestone](https://github.com/go-webgpu/goffi/milestone/7))
 - RegisterFunc convenience API
@@ -245,9 +252,9 @@ GObject (GValue, the type system, reference counting) belongs to the binding lay
 
 ---
 
-## 📊 Current Status (v0.6.8)
+## 📊 Current Status (v0.6.9)
 
-**Phase**: System V amd64 argument layout follows libffi (large by-value structs, structs that must go to the stack whole, nested struct classification) in calls, results and callbacks; the #108 thread-exit crash is fixed. Each bug was proven by a failing test first. Next: the `CGO_ENABLED=1` link fix (v0.6.9, after the RFC #104 discussion), then the ergonomic API for v0.7.0
+**Phase**: v0.6.9 released 2026-12-14 — correctness and platform hardening: the opt-in Linux `goffi_cgo_dl` bridge, NetBSD amd64/arm64, Windows `GetLastError` as the errno result, System V scalar placement, the fakecgo spill-slot fixes, type-descriptor validation, and a raised minimum Go version (the Requirements line in the README). Each bug was proven by a failing test first. Next: the rest of the #137 split batch (v0.6.10), then the ergonomic API for v0.7.0
 
 **What Works**:
 - ✅ Dynamic library loading (`LoadLibrary`, `GetSymbol`, `FreeLibrary`)
@@ -258,7 +265,7 @@ GObject (GValue, the type system, reference counting) belongs to the binding lay
 - ✅ **Benchmarks**: 88-114 ns/op FFI overhead (AMD64)
 - ✅ **Typed errors**: 5 error types with `errors.As()` support (+ `ErrStaticBuild` sentinel)
 - ✅ **Context support**: Timeouts and cancellation
-- ✅ **Cross-platform**: Linux, Windows, macOS, FreeBSD × AMD64 + ARM64; Android arm64 preview
+- ✅ **Cross-platform**: Linux, Windows, macOS, FreeBSD, NetBSD × AMD64 + ARM64; Android arm64 preview
 - ✅ **Type system**: Predefined descriptors for common types
 - ✅ **Callbacks**: C-to-Go function calls (2000 entries on Unix; `syscall.NewCallback` on Windows)
 - ✅ **Test coverage**: ~90% on amd64 (CI gate: 70%)
@@ -268,11 +275,11 @@ GObject (GValue, the type system, reference counting) belongs to the binding lay
 - ✅ ARM64: **64 ns/op** (Apple M3 Pro)
 - ✅ **Verdict**: < 5% overhead for WebGPU operations (target achieved!)
 
-**Platform Support**: see the table in [README.md](README.md#platform-support) — how each target is verified (native CI runner, FreeBSD VM, cross-compile, preview).
+**Platform Support**: see the table in [README.md](README.md#platform-support) and the full matrix in [docs/PLATFORMS.md](docs/PLATFORMS.md) — how each target is verified (native CI runner, FreeBSD and NetBSD VMs, cross-compile, preview).
 
 **Requirements**:
-- ✅ Go 1.25+ (the `go` line in `go.mod`)
-- ✅ `CGO_ENABLED=0` (recommended, no C compiler) or `CGO_ENABLED=1` — on Linux and FreeBSD the latter does not yet link together with other cgo code ([#72](https://github.com/go-webgpu/goffi/issues/72))
+- ✅ Go: see the Requirements line in the [README](README.md#requirements) (the `go` line in `go.mod`)
+- ✅ `CGO_ENABLED=0` (recommended, no C compiler) or `CGO_ENABLED=1` — on Linux with other cgo code in the binary, build with `-tags goffi_cgo_dl` ([#72](https://github.com/go-webgpu/goffi/issues/72)); the default profile links with the internal linker
 
 **Documentation**:
 - ✅ README.md with benchmarks and requirements
@@ -347,7 +354,7 @@ built. Attribution stays in `NOTICE`.
 
 ## 📅 What's Next
 
-The two planned releases are described above (**v0.6.9**, **v0.7.0**); their current scope is in the [milestones](https://github.com/go-webgpu/goffi/milestones). Ideas without a release yet are tracked in the Backlog milestone.
+The two planned releases are described above (**v0.6.10**, **v0.7.0**); their current scope is in the [milestones](https://github.com/go-webgpu/goffi/milestones). Ideas without a release yet are tracked in the Backlog milestone.
 
 ### Ideas — not scheduled
 
@@ -438,6 +445,7 @@ The two planned releases are described above (**v0.6.9**, **v0.7.0**); their cur
 - README.md - Project overview
 - docs/ARCHITECTURE.md - Technical architecture
 - docs/PERFORMANCE.md - Performance guide
+- docs/PLATFORMS.md - Full platform matrix: tiers, verification, comparison with purego
 - docs/ANDROID.md - Android arm64 preview
 - CHANGELOG.md - Version history
 - CONTRIBUTING.md - Development guide
@@ -456,18 +464,18 @@ The two planned releases are described above (**v0.6.9**, **v0.7.0**); their cur
 
 ## 📊 Quality Metrics
 
-**Current (v0.6.8)**:
+**Current (v0.6.9)**:
 - ✅ Test coverage: 90.9% linux/amd64, 89.5% windows/amd64, 83.4% arm64 (CI, 2026-10-18; gate 70%)
 - ✅ Linter issues: 0 on every target
 - ✅ Benchmarks: 64-114 ns/op (AMD64 + ARM64)
-- ✅ Platforms: 8 desktop targets (Linux, Windows, macOS, FreeBSD × AMD64/ARM64) + Android arm64 preview
+- ✅ Platforms: 10 targets (Linux, Windows, macOS, FreeBSD, NetBSD × AMD64/ARM64) + Android arm64 preview
 - ✅ Race detector in CI on every runner that supports it
 
 **Target (v1.0.0)**:
 - 🎯 Test coverage: 90%+
 - 🎯 Linter issues: 0
 - 🎯 Benchmarks: < 100ns average
-- 🎯 Platforms: all 8 desktop targets tested natively (FreeBSD arm64 included)
+- 🎯 Platforms: all 10 targets tested natively (FreeBSD arm64 and NetBSD arm64 included)
 - 🎯 Documentation: Comprehensive (book-style)
 - 🎯 Community: Active (10+ contributors)
 
@@ -512,5 +520,5 @@ The two planned releases are described above (**v0.6.9**, **v0.7.0**); their cur
 
 ---
 
-*Version 1.6 (Updated 2026-11-01)*
-*Current: v0.6.8 (System V amd64 argument layout) | Next: v0.6.9 (patch), v0.7.0 (ergonomic API) | Target: v1.0.0 LTS*
+*Version 1.7 (Updated 2026-12-14)*
+*Current: v0.6.9 (correctness and platform hardening) | Next: v0.6.10 (patch: the rest of the #137 split batch), v0.7.0 (ergonomic API) | Target: v1.0.0 LTS*

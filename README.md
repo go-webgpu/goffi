@@ -4,13 +4,14 @@
 [![codecov](https://codecov.io/gh/go-webgpu/goffi/graph/badge.svg)](https://codecov.io/gh/go-webgpu/goffi)
 [![Go Report Card](https://goreportcard.com/badge/github.com/go-webgpu/goffi)](https://goreportcard.com/report/github.com/go-webgpu/goffi)
 [![GitHub release](https://img.shields.io/github/v/release/go-webgpu/goffi)](https://github.com/go-webgpu/goffi/releases)
-[![Go version](https://img.shields.io/github/go-mod-go-version/go-webgpu/goffi)](https://github.com/go-webgpu/goffi/blob/main/go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/go-webgpu/goffi.svg)](https://pkg.go.dev/github.com/go-webgpu/goffi)
 [![Dev.to](https://img.shields.io/badge/dev.to-deep%20dive-0A0A0A?logo=devdotto)](https://dev.to/kolkov/goffi-zero-cgo-foreign-function-interface-for-go-how-we-call-c-libraries-without-a-c-compiler-ca5)
 
 **Pure Go Foreign Function Interface** for calling C libraries without CGO.
 Designed for WebGPU and GPU computing — zero C dependencies, zero per-call allocations, 88–114 ns overhead.
+
+**Requirements:** Go 1.27 or newer
 
 > **Deep dive:** [How We Call C Libraries Without a C Compiler](https://dev.to/kolkov/goffi-zero-cgo-foreign-function-interface-for-go-how-we-call-c-libraries-without-a-c-compiler-ca5) — architecture, assembly, callbacks, and ecosystem.
 
@@ -32,15 +33,15 @@ _, _ = ffi.CallFunction(cif, sym, unsafe.Pointer(&result), args)
 |---|---------|---------|
 | **Zero CGO** | Pure Go | No C compiler needed with `CGO_ENABLED=0`. `go get` and build. |
 | **Fast** | 88–114 ns/op | Pre-computed CIF; the call path allocates nothing (reuse the `avalue` slice, see [Performance](#performance)) |
-| **Cross-platform** | 8 desktop targets + Android preview | Windows, Linux, macOS, FreeBSD × AMD64 + ARM64; Android arm64/API 29+ candidate pending physical-device startup proof |
-| **Callbacks** | C→Go safe where validated | `crosscall2` on Linux, macOS and FreeBSD; `syscall.NewCallback` on Windows; Android callbacks fail explicitly until a physical-thread proof exists |
+| **Cross-platform** | 10 targets + Android preview | Windows, Linux, macOS, FreeBSD, NetBSD × AMD64 + ARM64; Android arm64/API 29+ candidate pending physical-device startup proof |
+| **Callbacks** | C→Go safe where validated | `crosscall2` on Linux, macOS, FreeBSD and NetBSD; `syscall.NewCallback` on Windows; Android callbacks fail explicitly until a physical-thread proof exists |
 | **Type-safe** | Runtime validation | 5 typed error types with `errors.As()` support |
 | **Struct pass/return** | Full ABI | System V: INTEGER/SSE classification, ≤8B (RAX/XMM0), 9–16B (RAX/XMM × RAX/XMM), >16B (sret). Win64: 1/2/4/8B in RAX, other sizes via hidden pointer. arm64: HFA in S/D registers, ≤16B in X0–X1, >16B via X8 |
 | **Variadic** | `printf`/`sprintf` | `PrepareVariadicCallInterface` — Apple ARM64 stack-force included |
 | **errno** | Always captured | Read in assembly right after the C call returns, before the goroutine can move to another thread |
 | **Context** | Timeouts | `CallFunctionContext(ctx, ...)` cancellation |
 | **Race detector** | `-race` compatible | `CGO_ENABLED=1 go test -race` runs in CI on every runner with a race detector |
-| **Tested** | ~90% coverage on amd64 | CI on Linux, Windows, macOS × amd64/arm64 (CGO=0 and CGO=1) and in FreeBSD 14/15 VMs |
+| **Tested** | ~90% coverage on amd64 | CI on Linux, Windows, macOS × amd64/arm64 (CGO=0 and CGO=1) and in FreeBSD 14/15 and NetBSD 10.2 VMs |
 
 ---
 
@@ -72,9 +73,25 @@ CGO_ENABLED=1 go build ./...
 CGO_ENABLED=0 go build -gcflags=github.com/go-webgpu/goffi/internal/fakecgo=-std ./...
 ```
 
-> **Known issue — Linux and FreeBSD, `CGO_ENABLED=1`:** a binary that contains goffi **and other cgo code** (any package with `import "C"`, including purego), or that is linked with `-linkmode=external`, `-buildmode=c-shared` or `c-archive`, currently fails to link with `unhandled relocation … (SDYNIMPORT …)` ([#72](https://github.com/go-webgpu/goffi/issues/72); the fix is discussed in [#104](https://github.com/go-webgpu/goffi/issues/104)). macOS and Windows are not affected. Workarounds are listed under [Known Limitations](#known-limitations).
+> **Known issue — Linux and FreeBSD, `CGO_ENABLED=1`:** by default, a binary that contains goffi **and other cgo code** (any package with `import "C"`, including purego), or that is linked with `-linkmode=external`, `-buildmode=c-shared` or `c-archive`, fails to link with `unhandled relocation … (SDYNIMPORT …)` ([#72](https://github.com/go-webgpu/goffi/issues/72)). On Linux, build with `-tags goffi_cgo_dl` (see [dl profiles](#dl-profiles-linux)). macOS and Windows are not affected. Workarounds for FreeBSD are listed under [Known Limitations](#known-limitations).
 
 > **How?** goffi uses Go's `cgo_import_dynamic` for dynamic library loading. Under `CGO_ENABLED=0` the cgo runtime is supplied by `internal/fakecgo`; under `CGO_ENABLED=1` the standard `runtime/cgo` is linked in. Both modes share the same FFI fast path and ABIs.
+
+### dl profiles (Linux)
+
+How goffi reaches `dlopen`, `dlsym` and the errno accessor is chosen by build tags. Each profile exposes the same API; only the build and the binary differ.
+
+| Profile | How | Reaches `dlopen` through | Link mode | Use when |
+|---------|-----|--------------------------|-----------|----------|
+| **Default** (pure-Go dl) | no tag | `cgo_import_dynamic` stubs, no C | internal only: `CGO_ENABLED=0`, or `CGO_ENABLED=1` with goffi the only cgo code | almost always; `CGO_ENABLED=0` is the recommended deployment |
+| **cgo dl bridge** | `CGO_ENABLED=1 go build -tags goffi_cgo_dl` | ordinary cgo calls (`internal/dl/dl_linux_cgo.go`) | any; external by default, even for a goffi-only binary | goffi next to another cgo package or purego with `CGO_ENABLED=1`, `-linkmode=external`, `-buildmode=c-shared` or `c-archive` ([#72](https://github.com/go-webgpu/goffi/issues/72)) |
+| **Static no-FFI** | `CGO_ENABLED=0 go build -tags goffi_static` | nothing: `LoadLibrary` returns `ErrStaticBuild` | fully static | `FROM scratch`, air-gapped CLI (see [Linking modes](#linking-modes-linux)) |
+
+What `goffi_cgo_dl` changes for deployment: goffi becomes a cgo package, so the build needs a C toolchain for the target (a cross build needs a cross C toolchain), and the binary is linked by it, dynamically against the C library it was built with (glibc or musl). Before glibc 2.34, `dlopen` lives in `libdl.so.2`, which the bridge links with `-ldl`; static and musl builds need the toolchain and link flags set up for them, as any cgo program does.
+
+- The tag applies to Linux on amd64 and arm64 with `CGO_ENABLED=1`. Without cgo, and on every other system, it changes nothing: Android cgo builds always use the bridge, macOS and Windows are not affected by #72, and FreeBSD has no bridge (see [Known Limitations](#known-limitations)).
+- `goffi_static` and `goffi_cgo_dl` cannot be combined: a build with both fails to compile, naming the conflict.
+- The bridge is a stopgap. A future Go release (1.28) lets the external linker resolve direct references to dynamic symbols on ELF targets ([golang/go#81450](https://github.com/golang/go/issues/81450): CL 839325 for Linux, CL 863573 for FreeBSD, NetBSD and DragonFly). Once `go.mod` requires that release, the default profile will be checked on Linux and FreeBSD in every link mode, and the bridge removed if that shows it is no longer needed.
 
 ### Linking modes (Linux)
 
@@ -395,8 +412,8 @@ if err != nil {
 | Context support | Timeouts/cancellation | No | No |
 | C-thread callbacks | crosscall2 (Unix), `syscall.NewCallback` (Windows) | crosscall2 | Full |
 | String/bool/slice args | Raw pointers only | Auto-marshaling | Full |
-| Platform breadth | 8 desktop targets + Android preview | 8 GOARCH / 20+ OS×ARCH | All |
-| AMD64 overhead | 88–114 ns | Not published | ~140 ns (Go 1.26 claims ~30% reduction) |
+| Platform breadth | 10 targets + Android preview | 8 GOARCH / 20+ OS×ARCH | All |
+| AMD64 overhead | 88–114 ns | Not published | ~140 ns (~30% lower since the 1.26 release) |
 
 **Choose goffi** for GPU/real-time workloads: struct passing, zero per-call overhead, callback float returns, typed errors.
 
@@ -410,16 +427,17 @@ if err != nil {
 
 ## Known Limitations
 
-**Linux and FreeBSD: `CGO_ENABLED=1` together with other cgo code does not link** ([#72](https://github.com/go-webgpu/goffi/issues/72), fix discussed in [#104](https://github.com/go-webgpu/goffi/issues/104))
+**Linux and FreeBSD: `CGO_ENABLED=1` together with other cgo code does not link by default** ([#72](https://github.com/go-webgpu/goffi/issues/72), fix discussed in [#104](https://github.com/go-webgpu/goffi/issues/104))
 - Affects binaries that also contain another `import "C"` package (purego, database drivers, …) or are linked with `-linkmode=external`, `-buildmode=c-shared` or `c-archive`. goffi alone with `CGO_ENABLED=1` links (internal linker). macOS and Windows are not affected.
-- goffi + a plain cgo package: add `-ldflags=-linkmode=internal`. This does not help with purego, c-shared or c-archive.
-- goffi + purego: build with `CGO_ENABLED=0 -tags nofakecgo` (see the purego entry below).
+- Linux: build with `-tags goffi_cgo_dl`, which links in every mode (see [dl profiles](#dl-profiles-linux)).
+- FreeBSD, goffi + a plain cgo package: add `-ldflags=-linkmode=internal`. This does not help with purego, c-shared or c-archive.
+- FreeBSD, goffi + purego: build with `CGO_ENABLED=0 -tags nofakecgo` (see the purego entry below).
 
 **Linux: default builds are dynamically linked** ([#74](https://github.com/go-webgpu/goffi/issues/74))
 - Importing goffi records `libdl`/`libc` via `cgo_import_dynamic` even with `CGO_ENABLED=0`. Use `-tags goffi_static` for a fully static ELF (no runtime `.so` loading). For Alpine and other musl systems the only change needed is the interpreter: `-ldflags="-I /lib/ld-musl-<arch>.so.1"` (or build natively there) — see [docs/MUSL.md](docs/MUSL.md). See [Linking modes](#linking-modes-linux).
 
 **Windows: C++ exceptions may crash the program** ([#12516](https://github.com/golang/go/issues/12516))
-- Go runtime limitation, not goffi-specific. Go 1.22+ added partial SEH support ([#58542](https://github.com/golang/go/issues/58542)), but edge cases remain.
+- Go runtime limitation, not goffi-specific. Go added partial SEH support in 1.22 ([#58542](https://github.com/golang/go/issues/58542)), but edge cases remain.
 - Workaround: build native libraries with `panic=abort`.
 
 **Apple ARM64: variadic args always go on stack**
@@ -437,7 +455,7 @@ if err != nil {
   CGO_ENABLED=0 go build -tags nofakecgo ./...
   # FreeBSD: also -gcflags=github.com/ebitengine/purego/internal/fakecgo=-std
   ```
-- **Workaround B (macOS only for now):** Build with `CGO_ENABLED=1`. In cgo mode the real `runtime/cgo` supplies the symbols and both libraries' `fakecgo` packages are gated out by `//go:build !cgo`. On Linux and FreeBSD this currently fails to link ([#72](https://github.com/go-webgpu/goffi/issues/72), see above).
+- **Workaround B (macOS, and Linux with `-tags goffi_cgo_dl`):** Build with `CGO_ENABLED=1`. In cgo mode the real `runtime/cgo` supplies the symbols and both libraries' `fakecgo` packages are gated out by `//go:build !cgo`. On Linux without the tag, and on FreeBSD, this fails to link ([#72](https://github.com/go-webgpu/goffi/issues/72), see above).
 - **Workaround C (Recommended for complete integration):** Use [pureffi](https://github.com/unxed/pureffi).
   `pureffi` is a 1:1, drop-in API-compatible wrapper over `goffi` that acts as a transparent replacement for `purego` via Go's `replace` directive. It completely eliminates the need for compilation tags, resolves the duplicate symbol conflict, and natively fixes Apple Silicon variadic ABI stack-packing.
 
@@ -455,6 +473,8 @@ if err != nil {
 | macOS | arm64 | AAPCS64 | CI: tests on a native runner |
 | FreeBSD | amd64 | System V | CI: tests in FreeBSD 14 and 15 VMs |
 | FreeBSD | arm64 | AAPCS64 | CI: cross-compiled build and test build (tests not run yet) |
+| NetBSD | amd64 | System V | CI: tests in a NetBSD 10.2 VM |
+| NetBSD | arm64 | AAPCS64 | CI: cross-compiled build and test build (tests not run yet) |
 | Android | arm64 | AAPCS64 (Bionic) | Guarded preview (API 29+), cross-compiled in CI |
 
 ---
@@ -482,8 +502,10 @@ go test -v ./ffi                       # verbose, auto-detects platform
 | Document | Description |
 |----------|-------------|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical architecture: assembly, ABIs, callbacks, linking |
-| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Benchmarks, optimization strategies, Go 1.26 |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Benchmarks, optimization strategies, cgo overhead changes |
 | [docs/CALLBACK_ABI.md](docs/CALLBACK_ABI.md) | What callback signatures each platform accepts, and the arm64 struct gap |
+| [docs/PLATFORMS.md](docs/PLATFORMS.md) | Full platform matrix: capability tiers, per-row verification, and how coverage compares with purego |
+| [docs/MUSL.md](docs/MUSL.md) | Running on Alpine and other musl systems |
 | [docs/ANDROID.md](docs/ANDROID.md) | Android ARM64 preview ABI + build notes |
 | [docs/ADR-001-userspace-elf-loader.md](docs/ADR-001-userspace-elf-loader.md) | Research: optional pure-Go `.so` loader |
 | [CHANGELOG.md](CHANGELOG.md) | Version history, migration guides |
