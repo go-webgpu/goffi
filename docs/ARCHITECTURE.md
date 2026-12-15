@@ -157,9 +157,10 @@ Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 `internal/arch/arm64/layout.go` computes where every argument goes, following AAPCS64 as libffi implements it (`allocate_to_stack` in `src/aarch64/ffi.c`):
 
 - **HFA (Homogeneous Floating-point Aggregate)**: one to four floats or doubles (possibly nested) in consecutive V registers if all of them are free; otherwise the whole HFA is copied to the stack and no more V registers are used.
-- **Other composites ≤ 16 bytes**: copied as raw bytes into consecutive X registers — floating-point members included — if enough are free; otherwise copied to the stack, and no more X registers are used.
+- **Other composites ≤ 16 bytes**: copied as raw bytes into consecutive X registers — floating-point members included — if enough are free; otherwise copied to the stack, and no more X registers are used. The alignment that decides an even X register and the stack slot is the composite's natural alignment — the largest alignment of its members; `aligned(16)` on the struct itself does not count (AAPCS64 "Composite Types", clang's `getTypeUnadjustedAlign`). A composite of 16 bytes or less with natural alignment 16 starts at an even X register and a 16-byte aligned stack slot; any other takes 8-byte stack slots. Windows uses the struct's own alignment instead, `aligned(16)` included; Apple uses the struct's own alignment for the stack slot (at least 8) and never skips an odd X register.
 - **\> 16 bytes**: copied to memory owned by the caller; a pointer to the copy is passed, so the callee may modify its argument without touching the Go value.
-- **Stack arguments**: Linux, FreeBSD, NetBSD and Windows align each one to at least 8 bytes and widen integers to 64 bits. Apple platforms align a stack argument only to its natural alignment and store exactly its size, so two `int32` or `float` arguments share one 8-byte word; variadic arguments take whole 8-byte slots. Callbacks read their stack arguments with the same rules.
+- **Stack arguments**: Linux, FreeBSD, NetBSD and Windows align each one to at least 8 bytes and widen integers to 64 bits. Apple platforms align a stack argument only to its natural alignment and store exactly its size, so two `int32` or `float` arguments share one 8-byte word; variadic arguments take whole 8-byte slots. An HFA on the stack is aligned to its natural alignment on AAPCS64 and Windows and to its element alignment on Apple. Callbacks read their stack arguments with the same rules.
+- **Windows arm64 variadic functions**: no V registers are used, for the fixed arguments too; every argument goes in 8-byte slots of one area whose first 64 bytes are X0–X7 and whose rest is the stack — floats, doubles, HFAs and composites like integers. A composite aligned to more than 8 bytes starts at a 16-byte boundary, as MSVC's `va_arg` reads it, and a composite may start in X7 and end on the stack.
 - **Limits**: the call path copies 56 bytes of stack arguments. `PrepareCallInterface` computes the exact stack size per OS and returns `ErrTooManyArguments` when a call does not fit.
 
 ### End-to-End Testing
@@ -396,7 +397,7 @@ Variadic arguments go in the same registers as fixed arguments, up to the regist
 On System V AMD64 a variadic callee also reads AL, an upper bound on the number of vector registers that hold arguments, to decide whether to save XMM0–XMM7. goffi's trampoline sets AL to 8 on every call, which covers any number of float or double arguments; callees that are not variadic ignore it.
 
 **Windows (AMD64/ARM64):**  
-Integer variadic arguments use the same registers as fixed ones (RCX, RDX, R8, R9 on AMD64; X0–X7 on ARM64). `PrepareVariadicCallInterface` behaves identically to `PrepareCallInterface`.
+On AMD64, integer variadic arguments use the same registers as fixed ones (RCX, RDX, R8, R9) and `PrepareVariadicCallInterface` behaves identically to `PrepareCallInterface`. On ARM64 a variadic function uses no V registers, fixed arguments included: every argument is placed in 8-byte slots of one area — X0–X7, then the stack — floats, doubles, HFAs and composites like integers, as described under AAPCS64 above.
 
 The end-to-end tests (`ffi/variadic_e2e_test.go`, `cmd/variadic-test`) cover integer and double variadic arguments.
 

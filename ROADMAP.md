@@ -3,7 +3,7 @@
 > **Strategic Approach**: Build production-ready Zero-CGO FFI with benchmarked performance
 > **Philosophy**: Performance first, usability second, platform coverage third
 
-**Last Updated**: 2026-12-14 | **Current Version**: v0.6.9 | **Strategy**: Benchmarks → Callbacks → ARM64 → Runtime → ABI → v1.0 LTS | **Next**: v0.6.10 (patch: the rest of the [#137](https://github.com/go-webgpu/goffi/issues/137) split batch) → v0.7.0 (ergonomic API) → v1.0.0 LTS. Live plan: [milestones](https://github.com/go-webgpu/goffi/milestones)
+**Last Updated**: 2026-12-15 | **Current Version**: v0.6.10 | **Strategy**: Benchmarks → Callbacks → ARM64 → Runtime → ABI → v1.0 LTS | **Next**: v0.6.11 (patch: the rest of the [#137](https://github.com/go-webgpu/goffi/issues/137) split batch) → v0.7.0 (ergonomic API) → v1.0.0 LTS. Live plan: [milestones](https://github.com/go-webgpu/goffi/milestones)
 
 ---
 
@@ -67,9 +67,9 @@ v0.5.3-v0.5.6 ✅ RELEASED 2026-05-28 … 2026-07-05
          ↓ (errno)
 v0.6.0 (ERRNO ALWAYS-CAPTURE, BREAKING) ✅ RELEASED 2026-07-12
          ↓ (Android preview, Windows floats, static profile, ABI fixes)
-v0.6.1-v0.6.9 ✅ RELEASED 2026-07-21 … 2026-12-14
+v0.6.1-v0.6.10 ✅ RELEASED 2026-07-21 … 2026-12-15
          ↓ (the rest of the #137 split batch)
-v0.6.10 (PATCH) → next
+v0.6.11 (PATCH) → next
          ↓ (ergonomic API, arm32, host profiles)
 v0.7.0 (ERGONOMIC API) → next minor
          ↓ (community adoption + validation)
@@ -225,8 +225,13 @@ v1.0.0 LTS → Long-term support release (2027 Q1)
 - `-tags nofakecgo` without a cgo runtime returns `ErrNoCgoRuntime` instead of crashing ([#132](https://github.com/go-webgpu/goffi/pull/132)); type descriptors that cannot describe a C type are rejected with a `*TypeValidationError` ([#131](https://github.com/go-webgpu/goffi/pull/131))
 - Minimum Go version raised to the next supported release ([#164](https://github.com/go-webgpu/goffi/pull/164)); the README Requirements line states it
 
-**v0.6.10** = Patch: the rest of the [#137](https://github.com/go-webgpu/goffi/issues/137) split batch (planned, [milestone](https://github.com/go-webgpu/goffi/milestones))
-- Still in review: dlopen/dlsym argument blocks off the goroutine stack, packed structs with unaligned members, faster callbacks, the descriptor follow-ups, the docs and the fix/perf PRs (#129, #130, #134, #135, #136, #140, #145, #146, #147, #154, #158, #159, #161)
+**v0.6.10** = arm64 argument layout and call-path allocations ✅ RELEASED (2026-12-15)
+- arm64: small structs are aligned as each target's ABI requires and Windows arm64 variadic calls go in the X-area, fixing the arm64 layout cases the generated ABI conformance test reported ([#144](https://github.com/go-webgpu/goffi/issues/144), [#158](https://github.com/go-webgpu/goffi/pull/158))
+- Windows amd64 and arm64: by-reference struct copies that fit a 512-byte inline buffer are pooled and no longer allocate per call; a larger copy still allocates a heap buffer each call ([#159](https://github.com/go-webgpu/goffi/pull/159))
+- System V amd64: a refilled argument block keeps inline stack words, avoiding an extra allocation for calls with up to 16 stack words ([#161](https://github.com/go-webgpu/goffi/pull/161))
+
+**v0.6.11** = Patch: the rest of the [#137](https://github.com/go-webgpu/goffi/issues/137) split batch (planned, [milestone](https://github.com/go-webgpu/goffi/milestones))
+- Still in review: dlopen/dlsym argument blocks off the goroutine stack, packed structs with unaligned members, faster callbacks, the descriptor follow-ups, the docs and the fix/perf PRs (#129, #130, #134, #135, #136, #140, #145, #146, #147, #154)
 
 **v0.7.0** = Ergonomic API (planned, [milestone](https://github.com/go-webgpu/goffi/milestone/7))
 - RegisterFunc convenience API
@@ -252,9 +257,9 @@ GObject (GValue, the type system, reference counting) belongs to the binding lay
 
 ---
 
-## 📊 Current Status (v0.6.9)
+## 📊 Current Status (v0.6.10)
 
-**Phase**: v0.6.9 released 2026-12-14 — correctness and platform hardening: the opt-in Linux `goffi_cgo_dl` bridge, NetBSD amd64/arm64, Windows `GetLastError` as the errno result, System V scalar placement, the fakecgo spill-slot fixes, type-descriptor validation, and a raised minimum Go version (the Requirements line in the README). Each bug was proven by a failing test first. Next: the rest of the #137 split batch (v0.6.10), then the ergonomic API for v0.7.0
+**Phase**: v0.6.10 released 2026-12-15 — arm64 argument layout matched to each target's ABI (the failures the ABI conformance test found) and Windows arm64 variadic calls in the contiguous X-area ([#158](https://github.com/go-webgpu/goffi/pull/158)), plus the per-call allocation fixes: pooled copies for by-reference struct arguments ([#159](https://github.com/go-webgpu/goffi/pull/159)) and stack words kept across argument-block refills on System V amd64 ([#161](https://github.com/go-webgpu/goffi/pull/161)). Next: the rest of the #137 split batch (v0.6.11), then the ergonomic API for v0.7.0
 
 **What Works**:
 - ✅ Dynamic library loading (`LoadLibrary`, `GetSymbol`, `FreeLibrary`)
@@ -354,7 +359,7 @@ built. Attribution stays in `NOTICE`.
 
 ## 📅 What's Next
 
-The two planned releases are described above (**v0.6.10**, **v0.7.0**); their current scope is in the [milestones](https://github.com/go-webgpu/goffi/milestones). Ideas without a release yet are tracked in the Backlog milestone.
+The two planned releases are described above (**v0.6.11**, **v0.7.0**); their current scope is in the [milestones](https://github.com/go-webgpu/goffi/milestones). Ideas without a release yet are tracked in the Backlog milestone.
 
 ### Ideas — not scheduled
 
@@ -464,7 +469,7 @@ The two planned releases are described above (**v0.6.10**, **v0.7.0**); their cu
 
 ## 📊 Quality Metrics
 
-**Current (v0.6.9)**:
+**Current (v0.6.10)**:
 - ✅ Test coverage: 90.9% linux/amd64, 89.5% windows/amd64, 83.4% arm64 (CI, 2026-10-18; gate 70%)
 - ✅ Linter issues: 0 on every target
 - ✅ Benchmarks: 64-114 ns/op (AMD64 + ARM64)
@@ -520,5 +525,5 @@ The two planned releases are described above (**v0.6.10**, **v0.7.0**); their cu
 
 ---
 
-*Version 1.7 (Updated 2026-12-14)*
-*Current: v0.6.9 (correctness and platform hardening) | Next: v0.6.10 (patch: the rest of the #137 split batch), v0.7.0 (ergonomic API) | Target: v1.0.0 LTS*
+*Version 1.8 (Updated 2026-12-15)*
+*Current: v0.6.10 (arm64 argument layout and allocation fixes) | Next: v0.6.11 (patch: the rest of the #137 split batch), v0.7.0 (ergonomic API) | Target: v1.0.0 LTS*
