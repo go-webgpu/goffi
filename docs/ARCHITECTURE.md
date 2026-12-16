@@ -114,6 +114,12 @@ TEXT syscallN(SB), NOSPLIT|NOFRAME, $0
 // HFA (Homogeneous Floating-point Aggregate) support
 ```
 
+### Call bridges (`-tags goffi_jit`)
+
+Built with `-tags goffi_jit`, `ffi.NewPreparedCall` also compiles a call bridge for a signature whose arguments and result are all scalars, on linux and darwin (amd64 and arm64) and windows/amd64. A bridge is machine code for that one signature. It loads each argument from `avalue` straight into its register or stack slot, calls the function, stores the result and captures errno, entered through `runtime.cgocall`. `PreparedCall.Call` uses it and skips the argument packing and the layer 3 wrapper; `CallFunction` never does. A default build has no bridge code, and `PreparedCall` there takes the generic path.
+
+The generators (`internal/arch/amd64/jit_sysv.go`, `jit_windows.go`, `internal/arch/arm64/jit.go`) only produce bytes, placing arguments with the generic path's layout code. `internal/jit` owns the executable memory and the call. `TestBridgeMatchesExecute` compares both paths on random signatures. [JIT.md](JIT.md) covers the design: W^X on each OS, the instruction cache, memory lifetime, the GC invariants, the drift guard, and measurements.
+
 ---
 
 ## Calling Conventions

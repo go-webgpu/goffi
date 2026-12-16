@@ -327,7 +327,16 @@ func CallFunctionContext(
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return 0, ctxErr
 	}
+	return call(cif, fn, rvalue, avalue)
+}
 
+// call is CallFunctionContext without the context.
+func call(
+	cif *types.CallInterface,
+	fn unsafe.Pointer,
+	rvalue unsafe.Pointer,
+	avalue []unsafe.Pointer,
+) (syscall.Errno, error) {
 	if cif == nil {
 		return 0, &InvalidCallInterfaceError{
 			Field:  "cif",

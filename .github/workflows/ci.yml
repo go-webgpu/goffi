@@ -7,6 +7,8 @@ name: CI
 #   runs as an informational job
 # - Linux also runs the opt-in cgo dl bridge (-tags goffi_cgo_dl) in every
 #   link mode, against older glibc, and next to other cgo code (#72)
+# - Every test runner also runs the opt-in call bridges (-tags goffi_jit,
+#   docs/JIT.md), and checks that the default build contains none
 # - Other targets are cross-compiled and linted via GOOS/GOARCH (Android in
 #   its informational android-cross job)
 # - Go minimum: the `go` line in go.mod (setup-go reads go-version-file)
@@ -79,6 +81,10 @@ jobs:
         include:
           - { goos: linux, goarch: amd64, cgo: '1' }
           - { goos: linux, goarch: amd64, cgo: '1', tags: goffi_cgo_dl }
+          - { goos: linux, goarch: amd64, cgo: '0', tags: goffi_jit }
+          - { goos: linux, goarch: arm64, cgo: '0', tags: goffi_jit }
+          - { goos: darwin, goarch: arm64, cgo: '0', tags: goffi_jit }
+          - { goos: windows, goarch: amd64, cgo: '0', tags: goffi_jit }
           - { goos: linux, goarch: arm64, cgo: '0' }
           - { goos: darwin, goarch: amd64, cgo: '0' }
           - { goos: darwin, goarch: arm64, cgo: '0' }
@@ -424,6 +430,30 @@ jobs:
       - name: Run internal package tests
         shell: bash
         run: go test -count=1 -v ./internal/...
+
+      # Call bridges (docs/JIT.md) are compiled only with -tags goffi_jit: a
+      # default build contains no bridge code and never maps executable memory.
+      - name: Check that the default build has no call bridges
+        if: matrix.cgo == '0'
+        shell: bash
+        run: |
+          if go list -deps ./ffi | grep -qx 'github.com/go-webgpu/goffi/internal/jit'; then
+            echo "ffi depends on internal/jit without -tags goffi_jit"
+            exit 1
+          fi
+
+      # Where bridges run (linux and darwin on amd64 and arm64, windows/amd64)
+      # the bridge tests fail, not skip, when a bridge is not compiled or does
+      # not run. windows-11-arm has no bridges; there the PreparedCall tests
+      # run over the generic path.
+      - name: Run tests with call bridges (-tags goffi_jit)
+        shell: bash
+        run: go test -count=1 -tags goffi_jit ./ffi ./internal/...
+
+      - name: Run call bridge tests with the race detector (cgo=1)
+        if: matrix.cgo == '1' && matrix.os != 'windows-11-arm'
+        shell: bash
+        run: go test -race -count=1 -tags goffi_jit ./ffi ./internal/jit
 
       # fakecgo's assembly bridges the C ABI and Go's ABIInternal by hand.
       # Unoptimized builds (-N -l) are how debuggers build, and they spill

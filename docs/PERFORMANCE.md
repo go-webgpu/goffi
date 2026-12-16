@@ -214,6 +214,10 @@ result := libm.Call("sin", x)  // ~100ns + C sin (~10ns) = 110ns
 result := math.Sin(x)  // ~10-20ns (similar to C!)
 ```
 
+### 5. Call bridges for hot calls (`-tags goffi_jit`)
+
+For a call made thousands of times per frame (draw calls, state setters), prepare it once with `ffi.NewPreparedCall` and build with `-tags goffi_jit`. Scalar signatures then go through a call bridge compiled for the signature, which saves 60 to 90 ns per call on amd64 (a wgpu frame loop on Vulkan: CPU per frame -51% at 1000 draws). Without the tag, `PreparedCall` behaves exactly like `CallFunction`. See [JIT.md](JIT.md).
+
 ---
 
 ## Real-World Performance Examples
