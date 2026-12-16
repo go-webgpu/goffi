@@ -166,3 +166,30 @@ func CallNFloatErrno(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stackArgs [7]uin
 	cerrno = args.errno
 	return
 }
+
+// Block is the trampoline's argument block, for a caller that places the
+// arguments in it directly rather than through CallNFloatErrno.
+type Block = syscallArgs
+
+// GetBlock takes a block from the pool.
+func GetBlock() *Block { return syscallArgsPool.Get().(*syscallArgs) }
+
+// PutBlock returns a block to the pool.
+func PutBlock(a *Block) { syscallArgsPool.Put(a) }
+
+// GPR is the block's integer argument registers, X0 to X7.
+func (a *Block) GPR() *[8]uintptr { return (*[8]uintptr)(unsafe.Pointer(&a.a1)) }
+
+// FPR is the block's vector argument registers, D0 to D7, as bits.
+func (a *Block) FPR() *[8]uintptr { return (*[8]uintptr)(unsafe.Pointer(&a.f1)) }
+
+// Stack is the block's stack words.
+func (a *Block) Stack() *[7]uintptr { return (*[7]uintptr)(unsafe.Pointer(&a.a9)) }
+
+// Call calls fn with the block's arguments and X8 set to r8, and returns
+// X0, X1, the bits of D0 to D3, and errno as errnoFn reads it.
+func (a *Block) Call(fn, r8, errnoFn uintptr) (r1, r2 uintptr, fret [4]uint64, cerrno uintptr) {
+	a.fn, a.r8, a.errnoFn = fn, r8, errnoFn
+	runtime_cgocall(syscallNABI0, unsafe.Pointer(a))
+	return a.r1, a.r2, [4]uint64{uint64(a.fr1), uint64(a.fr2), uint64(a.fr3), uint64(a.fr4)}, a.errno
+}

@@ -14,6 +14,19 @@ type FunctionCaller interface {
 	Execute(cif *types.CallInterface, fn unsafe.Pointer, rvalue unsafe.Pointer, avalue []unsafe.Pointer, errnoFn uintptr) (cerrno uintptr, err error)
 }
 
+// Planner is implemented by architectures that can lay out the arguments
+// of a call interface once, ahead of its calls. Plan returns nil for a
+// call interface it has no plan for.
+type Planner interface {
+	Plan(cif *types.CallInterface) Plan
+}
+
+// A Plan calls functions of the call interface it was made for, as
+// FunctionCaller.Execute does, with the argument layout already worked out.
+type Plan interface {
+	Execute(fn unsafe.Pointer, rvalue unsafe.Pointer, avalue []unsafe.Pointer, errnoFn uintptr) (cerrno uintptr, err error)
+}
+
 // ArgumentClassifier defines the contract for argument classification.
 type ArgumentClassifier interface {
 	ClassifyReturn(t *types.TypeDescriptor, abi types.CallingConvention) int
