@@ -20,6 +20,8 @@ var (
 	probeRegs  [57]uint64 // RDI RSI RDX RCX R8 R9 RAX, XMM0-7, stack words
 	probeRet   uint64
 	probeErrno int32
+
+	probeStackWords uint64 // how many stack words the probe copies
 )
 
 const (
@@ -59,6 +61,15 @@ func probeCall(t *testing.T, cif *types.CallInterface, avalue []unsafe.Pointer, 
 		rvalue = nil
 	}
 	probeRegs = [57]uint64{}
+	probeStackWords = 0
+	locs, _ := probeLocations(cif)
+	for _, loc := range locs {
+		for _, slot := range loc {
+			if slot >= probeStack {
+				probeStackWords = max(probeStackWords, uint64(slot-probeStack+1))
+			}
+		}
+	}
 	var errno uintptr
 	var err error
 	if plan != nil {

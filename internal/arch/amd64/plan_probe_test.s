@@ -24,90 +24,21 @@ TEXT probe<>(SB), NOSPLIT|NOFRAME, $0
 	MOVQ	X5, ·probeRegs+96(SB)
 	MOVQ	X6, ·probeRegs+104(SB)
 	MOVQ	X7, ·probeRegs+112(SB)
-	MOVQ	8(SP), R10
-	MOVQ	R10, ·probeRegs+120(SB)
-	MOVQ	16(SP), R10
-	MOVQ	R10, ·probeRegs+128(SB)
-	MOVQ	24(SP), R10
-	MOVQ	R10, ·probeRegs+136(SB)
-	MOVQ	32(SP), R10
-	MOVQ	R10, ·probeRegs+144(SB)
-	MOVQ	40(SP), R10
-	MOVQ	R10, ·probeRegs+152(SB)
-	MOVQ	48(SP), R10
-	MOVQ	R10, ·probeRegs+160(SB)
-	MOVQ	56(SP), R10
-	MOVQ	R10, ·probeRegs+168(SB)
-	MOVQ	64(SP), R10
-	MOVQ	R10, ·probeRegs+176(SB)
-	MOVQ	72(SP), R10
-	MOVQ	R10, ·probeRegs+184(SB)
-	MOVQ	80(SP), R10
-	MOVQ	R10, ·probeRegs+192(SB)
-	MOVQ	88(SP), R10
-	MOVQ	R10, ·probeRegs+200(SB)
-	MOVQ	96(SP), R10
-	MOVQ	R10, ·probeRegs+208(SB)
-	MOVQ	104(SP), R10
-	MOVQ	R10, ·probeRegs+216(SB)
-	MOVQ	112(SP), R10
-	MOVQ	R10, ·probeRegs+224(SB)
-	MOVQ	120(SP), R10
-	MOVQ	R10, ·probeRegs+232(SB)
-	MOVQ	128(SP), R10
-	MOVQ	R10, ·probeRegs+240(SB)
-	MOVQ	136(SP), R10
-	MOVQ	R10, ·probeRegs+248(SB)
-	MOVQ	144(SP), R10
-	MOVQ	R10, ·probeRegs+256(SB)
-	MOVQ	152(SP), R10
-	MOVQ	R10, ·probeRegs+264(SB)
-	MOVQ	160(SP), R10
-	MOVQ	R10, ·probeRegs+272(SB)
-	MOVQ	168(SP), R10
-	MOVQ	R10, ·probeRegs+280(SB)
-	MOVQ	176(SP), R10
-	MOVQ	R10, ·probeRegs+288(SB)
-	MOVQ	184(SP), R10
-	MOVQ	R10, ·probeRegs+296(SB)
-	MOVQ	192(SP), R10
-	MOVQ	R10, ·probeRegs+304(SB)
-	MOVQ	200(SP), R10
-	MOVQ	R10, ·probeRegs+312(SB)
-	MOVQ	208(SP), R10
-	MOVQ	R10, ·probeRegs+320(SB)
-	MOVQ	216(SP), R10
-	MOVQ	R10, ·probeRegs+328(SB)
-	MOVQ	224(SP), R10
-	MOVQ	R10, ·probeRegs+336(SB)
-	MOVQ	232(SP), R10
-	MOVQ	R10, ·probeRegs+344(SB)
-	MOVQ	240(SP), R10
-	MOVQ	R10, ·probeRegs+352(SB)
-	MOVQ	248(SP), R10
-	MOVQ	R10, ·probeRegs+360(SB)
-	MOVQ	256(SP), R10
-	MOVQ	R10, ·probeRegs+368(SB)
-	MOVQ	264(SP), R10
-	MOVQ	R10, ·probeRegs+376(SB)
-	MOVQ	272(SP), R10
-	MOVQ	R10, ·probeRegs+384(SB)
-	MOVQ	280(SP), R10
-	MOVQ	R10, ·probeRegs+392(SB)
-	MOVQ	288(SP), R10
-	MOVQ	R10, ·probeRegs+400(SB)
-	MOVQ	296(SP), R10
-	MOVQ	R10, ·probeRegs+408(SB)
-	MOVQ	304(SP), R10
-	MOVQ	R10, ·probeRegs+416(SB)
-	MOVQ	312(SP), R10
-	MOVQ	R10, ·probeRegs+424(SB)
-	MOVQ	320(SP), R10
-	MOVQ	R10, ·probeRegs+432(SB)
-	MOVQ	328(SP), R10
-	MOVQ	R10, ·probeRegs+440(SB)
-	MOVQ	336(SP), R10
-	MOVQ	R10, ·probeRegs+448(SB)
+	// Only the stack words the call passes: reading further can run off the
+	// end of the thread's stack.
+	MOVQ	·probeStackWords(SB), CX
+	LEAQ	8(SP), SI
+	LEAQ	·probeRegs+120(SB), DI
+copy:
+	TESTQ	CX, CX
+	JZ	copied
+	MOVQ	(SI), R10
+	MOVQ	R10, (DI)
+	ADDQ	$8, SI
+	ADDQ	$8, DI
+	DECQ	CX
+	JMP	copy
+copied:
 #ifdef GOOS_windows
 	// The thread's last error, Windows' errno.
 	MOVQ	0x30(GS), R10
