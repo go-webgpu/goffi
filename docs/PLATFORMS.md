@@ -18,26 +18,26 @@ here that disagrees with reality breaks the build.
 
 ## Matrix
 
-| Platform | Arch    | Tier      | ABI              | Since  | CI                     |
-| -------- | ------- | --------- | ---------------- | ------ | ---------------------- |
-| Linux    | amd64   | `full`    | System V         | v0.1.0 | Runtime tested         |
-| Linux    | arm64   | `full`    | AAPCS64          | v0.3.0 | Runtime tested         |
-| macOS    | amd64   | `full`    | System V         | v0.1.1 | Runtime tested         |
-| macOS    | arm64   | `full`    | AAPCS64          | v0.3.7 | Runtime tested (M-series) |
-| Windows  | amd64   | `full`    | Win64            | v0.1.0 | Runtime tested         |
-| Windows  | arm64   | `full`    | AAPCS64          | v0.5.0 | Runtime tested         |
-| FreeBSD  | amd64   | `full`    | System V         | v0.5.0 | Runtime tested (VM)    |
-| FreeBSD  | arm64   | `full`    | AAPCS64          | v0.5.3 | Cross-compile verified |
-| NetBSD   | amd64   | `full`    | System V         | unreleased | Runtime tested (VM) |
-| NetBSD   | arm64   | `full`    | AAPCS64          | unreleased | Cross-compile verified |
-| Android  | arm64   | `nocb`    | AAPCS64 (Bionic) | v0.6.1 | Guarded preview (API 29+) |
-| Windows  | 386     | `load`    | —                | —      | Build verified (loader only) |
-| Linux    | 386     | `pending` | cdecl            | —      | Tracked as pending     |
-| Linux    | arm     | `pending` | AAPCS32          | —      | Tracked as pending     |
-| Linux    | loong64 | `pending` | LP64D            | —      | Tracked as pending     |
-| Linux    | ppc64le | `pending` | ELFv2            | —      | Tracked as pending     |
-| Linux    | riscv64 | `pending` | LP64D            | —      | Tracked as pending     |
-| Linux    | s390x   | `pending` | z/Architecture   | —      | Tracked as pending     |
+| Platform | Arch    | Tier      | ABI              | CI                         |
+| -------- | ------- | --------- | ---------------- | -------------------------- |
+| Linux    | amd64   | `full`    | System V         | Runtime tested             |
+| Linux    | arm64   | `full`    | AAPCS64          | Runtime tested             |
+| macOS    | amd64   | `full`    | System V         | Runtime tested             |
+| macOS    | arm64   | `full`    | AAPCS64          | Runtime tested (M-series)  |
+| Windows  | amd64   | `full`    | Win64            | Runtime tested             |
+| Windows  | arm64   | `full`    | AAPCS64          | Runtime tested             |
+| FreeBSD  | amd64   | `full`    | System V         | Runtime tested (VM)        |
+| FreeBSD  | arm64   | `full`    | AAPCS64          | Cross-compile verified     |
+| NetBSD   | amd64   | `full`    | System V         | Runtime tested (VM)        |
+| NetBSD   | arm64   | `full`    | AAPCS64          | Cross-compile verified     |
+| Android  | arm64   | `nocb`    | AAPCS64 (Bionic) | Guarded preview (API 29+)  |
+| Windows  | 386     | `load`    | —                | Build verified (loader only) |
+| Linux    | 386     | `pending` | cdecl            | Tracked as pending         |
+| Linux    | arm     | `pending` | AAPCS32          | Tracked as pending         |
+| Linux    | loong64 | `pending` | LP64D            | Tracked as pending         |
+| Linux    | ppc64le | `pending` | ELFv2            | Tracked as pending         |
+| Linux    | riscv64 | `pending` | LP64D            | Tracked as pending         |
+| Linux    | s390x   | `pending` | z/Architecture   | Tracked as pending         |
 
 ### Build flags
 
@@ -60,7 +60,7 @@ process starts and the whole suite passes there.
 
 ## Comparison with purego
 
-purego is the reference for breadth, so the table below is the honest diff.
+purego has the broadest `CGO_ENABLED=0` matrix, so the table below is the honest diff.
 Rows marked *(cgo)* are `CGO_ENABLED=1`-only in purego and therefore out of
 scope for goffi by design.
 

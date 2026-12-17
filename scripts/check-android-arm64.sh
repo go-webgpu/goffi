@@ -28,10 +28,10 @@ readelf="$toolchain/llvm-readelf"
 
 # This port deliberately depends on the Android arm64 startup ABI in the Go
 # runtime. Fail closed when the selected toolchain is outside the audited
-# lines, or when any audited source invariant changes.
+# line, or when any audited source invariant changes.
 go_version=$(go env GOVERSION)
 case "$go_version" in
-	go1.25.12|go1.26.5) ;;
+	go1.27.5) ;;
 	*)
 		echo "unsupported Go runtime source for Android fakecgo: $go_version" >&2
 		echo "audit the new runtime/cgo Android arm64 startup ABI before extending this gate" >&2

@@ -16,14 +16,11 @@ package dl
 // not pulled in unless `import "C"` is used somewhere. Goffi never uses
 // `import "C"`, so we have to do the import here ourselves.
 //
-// This blank import is also what makes our //go:cgo_import_dynamic
-// directives in dl_{linux,darwin,freebsd}.go effective under
-// CGO_ENABLED=1: those directives are only honoured when the binary is
-// linked with the external (cgo) linker, and the external linker is only
-// activated when some package depends on runtime/cgo. The stdlib's `cgo`
-// command achieves that by emitting an `import _ "runtime/cgo"` for every
-// `import "C"` source file; we have to do it explicitly here because
-// goffi itself contains no `import "C"`.
+// Where the dynamic-import stubs are used under CGO_ENABLED=1 (darwin,
+// freebsd, netbsd, and Linux without -tags goffi_cgo_dl), this blank import
+// is also what makes our //go:cgo_import_dynamic directives effective.
+// Android cgo builds, and Linux ones under -tags goffi_cgo_dl, call dlopen
+// through cgo instead (dl_linux_cgo.go).
 //
 // In CGO_ENABLED=0 mode, this file is excluded and internal/fakecgo (kept
 // in lockstep with this build tag via `//go:build !cgo`) supplies the

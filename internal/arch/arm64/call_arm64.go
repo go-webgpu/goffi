@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/go-webgpu/goffi/internal/arch/argcopy"
 	gosyscall "github.com/go-webgpu/goffi/internal/syscall"
 	"github.com/go-webgpu/goffi/types"
 )
@@ -49,9 +50,13 @@ func (i *Implementation) Execute(
 		gpr       [8]uintptr
 		fpr       [8]uint64
 		stackArgs [maxStackArgs]uintptr
-		pinner    runtime.Pinner
+		copies    *argcopy.Copies
 	)
-	defer pinner.Unpin()
+	defer func() {
+		if copies != nil {
+			copies.Put()
+		}
+	}()
 	stackMem := unsafe.Slice((*byte)(unsafe.Pointer(&stackArgs[0])), maxStackBytes)
 	gprMem := unsafe.Slice((*byte)(unsafe.Pointer(&gpr[0])), len(gpr)*8)
 
@@ -79,11 +84,11 @@ func (i *Implementation) Execute(
 		if loc.byRef {
 			// A composite larger than 16 bytes is passed as a pointer to a
 			// copy owned by the caller, so the callee may modify it without
-			// touching the Go value. The copy is pinned for the call.
-			cp := make([]byte, t.Size)
-			copy(cp, unsafe.Slice((*byte)(val), t.Size))
-			pinner.Pin(&cp[0])
-			ptr := uintptr(unsafe.Pointer(&cp[0]))
+			// touching the Go value.
+			if copies == nil {
+				copies = argcopy.Get()
+			}
+			ptr := copies.Copy(val, t.Size)
 			if loc.kind == locGPR {
 				gpr[loc.reg] = ptr
 			} else {
@@ -111,6 +116,13 @@ func (i *Implementation) Execute(
 				}
 			}
 
+		case locSplit:
+			// A composite from X<reg> through X7, the rest at the bottom of
+			// the stack (Windows variadic calls).
+			src := unsafe.Slice((*byte)(val), t.Size)
+			n := copy(gprMem[loc.reg*8:], src)
+			copy(stackMem[loc.offset:], src[n:])
+
 		case locStack:
 			dst := stackMem[loc.offset:]
 			if loc.widen {
@@ -134,15 +146,19 @@ func (i *Implementation) Execute(
 	ret1, ret2, fret, capturedErrno := gosyscall.CallNFloatErrno(uintptr(fn), gpr, fpr, stackArgs, stackWords, r8, errnoFn)
 
 	runtime.KeepAlive(avalue)
+	runtime.KeepAlive(copies)
 
 	// Handle return value based on type
 	return capturedErrno, i.handleReturn(cif, rvalue, uint64(ret1), uint64(ret2), fret)
 }
 
 // loadInteger reads an integer or pointer argument and sign- or zero-extends
-// it to 64 bits.
+// it to 64 bits. A float or double (in an X register in a Windows variadic
+// call) keeps its bits, a float in the low 32.
 func loadInteger(t *types.TypeDescriptor, p unsafe.Pointer) uint64 {
 	switch t.Kind {
+	case types.FloatType:
+		return uint64(*(*uint32)(p))
 	case types.SInt8Type:
 		return uint64(int64(*(*int8)(p)))
 	case types.UInt8Type:
