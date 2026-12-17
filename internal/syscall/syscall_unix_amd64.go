@@ -15,10 +15,12 @@ func runtime_cgocall(fn uintptr, arg unsafe.Pointer) int32
 
 // syscallArgsPool recycles the per-call argument/return block. The block must
 // live in non-moving memory (see CallNFloatErrno): pooling keeps it
-// heap-resident and reused, so the move-safe path costs no per-call allocation
-// in steady state. A block the pool makes anew carries the space for a call's
-// stack words (small), so refilling the pool after a collection emptied it is
-// one allocation, made inside the pool, whatever the call passes on the stack.
+// heap-resident and reused, so a warmed block whose word capacity covers the
+// call costs no per-call allocation. A block the pool makes anew carries
+// smallStackWords stack words, so refilling the pool after a collection
+// emptied it is one allocation, made inside the pool. A call that needs more
+// words than the block currently holds allocates a fresh words slice; the
+// block retains that slice for reuse.
 var syscallArgsPool = sync.Pool{New: func() any {
 	a := new(syscallArgs)
 	a.words = a.small[:0]

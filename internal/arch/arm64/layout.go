@@ -49,9 +49,9 @@ import (
 //     arguments too. The arguments are laid out in 8-byte slots as if on
 //     one stack whose first 64 bytes are X0-X7: floats, doubles and HFAs
 //     like integers and other composites. A composite aligned to more than
-//     8 bytes starts at a 16-byte boundary, as MSVC's va_arg reads it
-//     (clang's __builtin_va_arg does not align it), and a composite may
-//     start in X7 and end on the stack.
+//     8 bytes starts at a 16-byte boundary, as MSVC's va_arg and clang's
+//     __builtin_va_arg read it (LLVM's EmitMSVAArg sets AllowHigherAlign), and
+//     a composite may start in X7 and end on the stack.
 
 // maxStackBytes is the stack area the call trampoline copies for a C call:
 // maxStackArgs 8-byte words.

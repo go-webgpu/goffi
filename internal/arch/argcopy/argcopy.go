@@ -8,9 +8,10 @@
 // The copy must not move while the callee holds its address. A goroutine
 // stack can: a callback that re-enters Go may grow it mid-call. Heap memory
 // does not move on today's Go (non-compacting GC), so the copies live in a
-// heap object taken from a pool, as internal/syscall's argument block does,
-// and a warm call allocates nothing. If a compacting GC ever lands, pin
-// Copies.buf for the call.
+// heap object taken from a pool, as internal/syscall's argument block does.
+// A warm call allocates nothing while the copies fit the inline buffer; a
+// larger copy takes a fresh slice from the heap for that call. If a
+// compacting GC ever lands, pin Copies.buf for the call.
 package argcopy
 
 import (
