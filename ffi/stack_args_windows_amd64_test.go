@@ -62,7 +62,7 @@ func TestWindows_FourteenArgumentCall(t *testing.T) {
 		t.Fatalf("DeleteObject = %d, %v", ok, err)
 	}
 
-	// The limit is SyscallN's 42 arguments on Go 1.25/1.26.
+	// 42 is goffi's Windows slot cap (SyscallN's fixed limit on Go 1.25/1.26).
 	many := make([]*types.TypeDescriptor, 43)
 	for i := range many {
 		many[i] = types.UInt64TypeDescriptor

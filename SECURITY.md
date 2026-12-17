@@ -157,10 +157,10 @@ go func() { ffi.CallFunction(cif, ...) }()
 **Mitigation**:
 - ✅ ABI rules taken from the ABI specifications and libffi
 - ✅ Bugs are first reproduced by a failing test, then fixed
-- ✅ Tests on native CI runners: Linux, Windows and macOS on amd64 and arm64; FreeBSD amd64 in VMs
+- ✅ Tests on native CI runners: Linux, Windows and macOS on amd64 and arm64; FreeBSD and NetBSD amd64 in VMs
 - ✅ C-backed end-to-end tests (struct sizes and classes, stack arguments, narrow integers, variadic, callbacks from C)
 
-**Current Status**: see the platform table in [README.md](README.md#platform-support). FreeBSD arm64 is cross-compiled only; Android arm64 is a guarded preview.
+**Current Status**: see the platform table in [README.md](README.md#platform-support). FreeBSD arm64 and NetBSD arm64 are cross-compiled only; Android arm64 is a guarded preview.
 
 ### 4. Type Safety Violations
 
@@ -274,14 +274,14 @@ _, err = ffi.CallFunctionContext(ctx, &cif, funcPtr, unsafe.Pointer(&result), ar
 
 ### 2. Platform-Specific Bugs
 
-**Status**: Tested on native CI runners for every production target except FreeBSD arm64.
+**Status**: Tested on native CI runners for every production target except FreeBSD arm64 and NetBSD arm64.
 
 **Risk Level**: Medium
 
 **Description**: Hand-written assembly and per-platform argument layout may contain ABI compliance bugs.
 
 **Mitigation**:
-- C-backed end-to-end tests on Linux, Windows, macOS (amd64 and arm64) and FreeBSD amd64
+- C-backed end-to-end tests on Linux, Windows, macOS (amd64 and arm64) and on FreeBSD and NetBSD amd64
 - Each ABI fix is proven first by a test that fails on the unfixed code
 - 🔄 Formal ABI verification tools (planned)
 
@@ -300,7 +300,7 @@ goffi has **no module dependencies** — `go.mod` has no `require` lines:
 - ✅ Unit tests with invalid arguments
 - ✅ Race detector (with `checkptr`) on every CI runner that supports it
 - ✅ golangci-lint (errcheck, govet, ineffassign, staticcheck, unused) on every target
-- ✅ Native CI on Linux, Windows, macOS × amd64/arm64 and FreeBSD VMs
+- ✅ Native CI on Linux, Windows, macOS × amd64/arm64 and FreeBSD and NetBSD VMs
 - ✅ Benchmark validation (FFI overhead 88-114ns)
 
 ### Planned for v1.0

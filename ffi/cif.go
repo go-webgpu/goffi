@@ -457,9 +457,10 @@ func maxSSERegisters(convention types.CallingConvention) int {
 // compute their exact stack size instead.
 func maxStackSlots(convention types.CallingConvention) int {
 	if convention == types.WindowsCallingConvention || convention == types.GnuWindowsCallingConvention {
-		// The Windows amd64 path passes every slot to syscall.SyscallN, which
-		// takes 42 arguments on Go 1.25 and 1.26: 4 in registers, 38 on the
-		// stack (internal/arch/amd64 maxWindowsSlots).
+		// The Windows amd64 path passes every slot to syscall.SyscallN: 4 in
+		// registers, 38 on the stack. 42 is goffi's own slot cap
+		// (internal/arch/amd64 maxWindowsSlots); it matched SyscallN's fixed
+		// limit on Go 1.25 and 1.26, and Go 1.27 passes a slice instead.
 		return 42 - 4
 	}
 	return 9
