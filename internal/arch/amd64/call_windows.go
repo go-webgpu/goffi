@@ -9,13 +9,16 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/go-webgpu/goffi/internal/arch/argcopy"
 	"github.com/go-webgpu/goffi/types"
 )
 
 // maxWindowsSlots is the number of argument slots (RCX, RDX, R8, R9 and the
-// stack slots) the Windows call path accepts: syscall.SyscallN's limit on Go
-// 1.25 and 1.26 (runtime maxArgs). Win32 has functions with 14 parameters
-// (CreateFontW) and more; the fixed array stays on the goroutine stack.
+// stack slots) the Windows call path accepts. 42 is goffi's own cap: it was
+// syscall.SyscallN's fixed limit on Go 1.25 and 1.26 (runtime maxArgs), and
+// Go 1.27 passes the arguments as a slice instead. Win32 has functions with
+// 14 parameters (CreateFontW) and more; the fixed array stays on the
+// goroutine stack.
 const maxWindowsSlots = 42
 
 // Execute implements arch.FunctionCaller for Windows AMD64.
@@ -60,8 +63,13 @@ func (i *Implementation) Execute(
 
 	// Structs passed by reference get a copy: the callee owns the memory and
 	// may write to it, and that must not reach the caller's Go value. The
-	// copies are heap memory kept alive until the call returns.
-	var copies [][]byte
+	// copies are pooled heap memory kept until the call returns (argcopy).
+	var copies *argcopy.Copies
+	defer func() {
+		if copies != nil {
+			copies.Put()
+		}
+	}()
 
 	for idx := range cif.ArgTypes {
 		argType := cif.ArgTypes[idx]
@@ -106,10 +114,10 @@ func (i *Implementation) Execute(
 					return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the 1 GiB the Windows call path supports",
 						argType.Size)
 				}
-				cp := make([]byte, argType.Size)
-				copy(cp, unsafe.Slice((*byte)(avalue[idx]), argType.Size))
-				copies = append(copies, cp)
-				args[slot] = uintptr(unsafe.Pointer(unsafe.SliceData(cp)))
+				if copies == nil {
+					copies = argcopy.Get()
+				}
+				args[slot] = copies.Copy(avalue[idx], argType.Size)
 			}
 		default:
 			// For unknown/composite types, treat as pointer to value

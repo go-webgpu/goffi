@@ -333,6 +333,21 @@ BYTES_FUNCS(16)
 BYTES_FUNCS(17)
 BYTES_FUNCS(24)
 BYTES_FUNCS(32)
+BYTES_FUNCS(600)
+
+// Two structs passed by reference in one call, as Metal's
+// dispatchThreadgroups:threadsPerThreadgroup: passes two 24-byte MTLSize: each
+// must be its own copy.
+int64_t take_two_bytes24(struct bytes24 a, struct bytes24 b) {
+    return take_bytes24(a) * 1000003 + take_bytes24(b);
+}
+
+// A struct passed by reference, read after a callback: the callback may grow
+// the calling goroutine's stack, and the copy must not move with it.
+int64_t take_bytes24_after(struct bytes24 s, int64_t (*cb)(int64_t)) {
+    int64_t r = cb(0);
+    return take_bytes24(s) * 1000003 + r;
+}
 
 // Small structs of floating-point members. System V amd64 returns an eightbyte
 // of only float/double members in XMM0 (12 bytes: XMM0:XMM1); AAPCS64 returns
