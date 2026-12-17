@@ -140,7 +140,7 @@ Use the Apache-2.0 header only for code actually copied or adapted from [purego]
 
 ### Prerequisites
 
-- **Go 1.25 or later** (the `go` line in `go.mod`)
+- **Go** — the minimum is the `go` line in `go.mod` (see the [README requirements](README.md#requirements))
 - **golangci-lint v2** (code quality)
 - **A C compiler** (gcc or clang) — optional; needed for the race detector, `CGO_ENABLED=1` builds and the C-backed end-to-end tests
 - **Platform access**:
@@ -155,7 +155,7 @@ go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 # Verify installation
 golangci-lint --version
-go version  # Should be 1.25+
+go version  # see the go line in go.mod
 ```
 
 ### Running Tests
