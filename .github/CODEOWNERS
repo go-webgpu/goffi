@@ -15,7 +15,6 @@
 # Internal architecture - Assembly, syscalls, runtime integration
 /internal/arch/ @kolkov
 /internal/syscall/ @kolkov
-/internal/runtime/ @kolkov
 /internal/fakecgo/ @kolkov
 /internal/dl/ @kolkov
 
