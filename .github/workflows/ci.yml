@@ -25,6 +25,15 @@ on:
   pull_request:
     branches:
       - main
+  # Merge queue: the queue builds the merge result in the base repository and
+  # triggers this workflow on it; the required "CI Success" check is reported
+  # here too. It gives the same guarantee as "require branches up to date"
+  # without authors having to sync their branches after every merge.
+  merge_group:
+    types:
+      - checks_requested
+    branches:
+      - main
   # Weekly run: toolchain changes (Go stable and tip) can break goffi without
   # any commit here.
   schedule:
