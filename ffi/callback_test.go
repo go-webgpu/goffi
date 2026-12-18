@@ -358,6 +358,28 @@ func TestCallback_BoolArg(t *testing.T) {
 	}
 }
 
+// Eight integer arguments put the bool on the stack on both amd64 and
+// arm64. Only its low byte carries the value, even when the word is dirty.
+func TestCallback_BoolStackArg(t *testing.T) {
+	var got bool
+	ptr := NewCallback(func(_, _, _, _, _, _, _, _ uintptr, flag bool) {
+		got = flag
+	})
+	var frame [128]uintptr
+	slot := callbackStackIndex(8 - callbackIntRegCount())
+	for _, tc := range []struct {
+		word uintptr
+		want bool
+	}{{0x100, false}, {0x101, true}} {
+		got = !tc.want
+		frame[slot] = tc.word
+		callbackWrap(&callbackArgs{index: callbackIndex(ptr), args: unsafe.Pointer(&frame)})
+		if got != tc.want {
+			t.Errorf("stack bool from %#x = %v, want %v", tc.word, got, tc.want)
+		}
+	}
+}
+
 // Test callback with boolean return value.
 func TestCallback_BoolReturn(t *testing.T) {
 	callback := func(x int) bool {
@@ -734,24 +756,48 @@ func TestCallback_NoGarbageCollection(t *testing.T) {
 	}
 }
 
+// newCallbackBenchBase is the registry count before the first run of
+// BenchmarkNewCallback. The benchmark function runs several times (once per
+// b.N probe and once per -count), and the registry never shrinks, so a count
+// captured on each run can already be maxCallbacks; resetting to it then
+// panics on the next registration.
+var newCallbackBenchBase = sync.OnceValue(func() int {
+	callbacks.mu.Lock()
+	defer callbacks.mu.Unlock()
+	return callbacks.count
+})
+
 // Benchmark callback registration.
 func BenchmarkNewCallback(b *testing.B) {
 	callback := func(x int) int {
 		return x * 2
 	}
 
-	// Save initial count
-	callbacks.mu.Lock()
-	initialCount := callbacks.count
-	callbacks.mu.Unlock()
+	base := newCallbackBenchBase()
+	if base >= maxCallbacks {
+		b.Skip("callback registry already full")
+	}
+	// Give the slots back, so a later benchmark or test can register
+	// callbacks even when this run ended with the registry full.
+	//
+	// Rewinding the count cannot hand out a slot that is still live: every
+	// slot at or above base was filled by this benchmark, with a closure
+	// whose trampoline address was never given to C. go test runs all tests
+	// before any benchmark and runs benchmarks one at a time, so nothing else
+	// registers a callback between base being captured and this rewind.
+	b.Cleanup(func() {
+		callbacks.mu.Lock()
+		callbacks.count = base
+		callbacks.mu.Unlock()
+	})
 
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		// Check if we're approaching the limit
+		// Reuse the slots this benchmark owns once the registry is full.
 		callbacks.mu.Lock()
 		if callbacks.count >= maxCallbacks {
-			callbacks.count = initialCount // Reset for benchmark
+			callbacks.count = base
 		}
 		callbacks.mu.Unlock()
 

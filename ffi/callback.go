@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"structs"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	archamd64 "github.com/go-webgpu/goffi/internal/arch/amd64"
@@ -26,10 +27,25 @@ const maxCallbacks = 2000
 // called from C code. Functions are stored as reflect.Value to enable dynamic
 // invocation with proper type checking and argument marshaling.
 var callbacks struct {
-	mu         sync.Mutex                  // Protects funcs, stackWords and count
-	funcs      [maxCallbacks]reflect.Value // Registered callback functions
-	stackWords [maxCallbacks]int           // Stack words of each callback's arguments
-	count      int                         // Number of active callbacks
+	mu      sync.Mutex                                  // Serializes registration; protects count
+	entries [maxCallbacks]atomic.Pointer[callbackEntry] // Published once per index, read lock-free
+	count   int                                         // Number of active callbacks
+}
+
+// callbackEntry is everything callbackWrap needs for one registered callback,
+// computed once by NewCallback so an invocation does no reflect.Type walking
+// and takes no lock.
+type callbackEntry struct {
+	fn         reflect.Value
+	stackWords int // stack words of the arguments
+	params     []callbackParam
+}
+
+// callbackParam is one parameter's type and its place in the argument block.
+type callbackParam struct {
+	typ  reflect.Type
+	kind reflect.Kind
+	p    callbackPlacement
 }
 
 // callbackArgs represents the argument block passed from assembly to callbackWrap.
@@ -49,8 +65,15 @@ type callbackArgs struct {
 // Requirements:
 //   - fn must be a function (not nil)
 //   - fn can have multiple arguments of basic types (int, float, pointer, etc.)
-//   - fn can return at most one value of basic type
+//   - fn can return at most one value of basic type. A returned pointer must
+//     not refer to Go memory C keeps after the callback returns, unless it is
+//     pinned (runtime.Pinner): the garbage collector does not see C's copy
 //   - Complex types (string, slice, map, chan, interface) are not supported
+//     as arguments. Struct arguments (amd64 Unix) may hold strings (C
+//     {pointer, length} shapes) and slices ({pointer, length, capacity}), but
+//     not interface, map, chan, func, complex64 or complex128 fields. A packed
+//     C struct with a misaligned member must be taken by pointer: C passes it
+//     in memory, and nothing in the Go type says so
 //   - Maximum 2000 callbacks can be registered (program lifetime limit)
 //
 // Memory Management:
@@ -92,9 +115,15 @@ func NewCallback(fn any) uintptr {
 		panic("ffi: callback limit reached (2000 callbacks maximum)")
 	}
 
+	e := &callbackEntry{fn: val, stackWords: stackWords, params: make([]callbackParam, typ.NumIn())}
+	var alloc archamd64.SysVAllocator
+	for i := range e.params {
+		t := typ.In(i)
+		e.params[i] = callbackParam{typ: t, kind: t.Kind(), p: placeCallbackArg(&alloc, t)}
+	}
+
 	idx := callbacks.count
-	callbacks.funcs[idx] = val
-	callbacks.stackWords[idx] = stackWords
+	callbacks.entries[idx].Store(e)
 	callbacks.count++
 
 	// Return address to corresponding trampoline entry
@@ -113,8 +142,10 @@ func validateCallbackSignature(typ reflect.Type) int {
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 			reflect.Uintptr, reflect.Float32, reflect.Float64,
-			reflect.Pointer, reflect.UnsafePointer, reflect.Bool, reflect.Struct:
+			reflect.Pointer, reflect.UnsafePointer, reflect.Bool:
 			// Valid types
+		case reflect.Struct:
+			checkCallbackStructArg(argType)
 		default:
 			panic("ffi: unsupported callback argument type: " + argType.Kind().String())
 		}
@@ -192,14 +223,11 @@ var callbackWrap_call = callbackWrap
 // This function uses reflection to dynamically convert the register values into
 // properly-typed Go values, which adds some overhead but provides type safety.
 func callbackWrap(a *callbackArgs) {
-	// Retrieve the registered callback function
-	callbacks.mu.Lock()
-	fn := callbacks.funcs[a.index]
-	stackWords := callbacks.stackWords[a.index]
-	callbacks.mu.Unlock()
-
-	typ := fn.Type()
-	numArgs := typ.NumIn()
+	// NewCallback published the entry before handing out the trampoline
+	// address, so an atomic load (a plain MOV on amd64) is enough;
+	// invocations take no lock.
+	e := callbacks.entries[a.index].Load()
+	fn := e.fn
 
 	// Argument block layout (System V AMD64 ABI):
 	// [XMM0-7: 64 bytes][RDI,RSI,RDX,RCX,R8,R9: 48 bytes][stack args...]
@@ -208,56 +236,45 @@ func callbackWrap(a *callbackArgs) {
 	// that does not fit in the registers left is read from the stack whole.
 	// The frame covers exactly the stack words the signature declares
 	// (counted by validateCallbackSignature), which the C caller wrote.
-	frame := unsafe.Slice((*uintptr)(a.args), callbackStackBase+stackWords)
-	var alloc archamd64.SysVAllocator
+	frame := unsafe.Slice((*uintptr)(a.args), callbackStackBase+e.stackWords)
 
-	// Build argument slice for reflection Call
-	args := make([]reflect.Value, numArgs)
+	// Build argument slice for reflection Call. reflect.Value.Call does not
+	// retain in, so a fixed array keeps it off the heap for common arities.
+	var argsBuf [8]reflect.Value
+	var args []reflect.Value
+	if len(e.params) <= len(argsBuf) {
+		args = argsBuf[:len(e.params)]
+	} else {
+		args = make([]reflect.Value, len(e.params))
+	}
 
-	for i := 0; i < numArgs; i++ {
-		argType := typ.In(i)
-		p := placeCallbackArg(&alloc, argType)
-		// word is the scalar argument's register or stack word. A float
+	for i := range e.params {
+		ca := &e.params[i]
+		argType := ca.typ
+		p := ca.p
+		// slot is the scalar argument's register or stack word. A float
 		// occupies the low 32 bits (both in XMMn and in its 8-byte stack
-		// slot), a double all 64.
-		word := func() uintptr {
-			if p.onStack {
-				return frame[p.first]
-			}
-			return frame[p.idx[0]]
+		// slot), a double all 64; narrow integers their low bytes.
+		slot := &frame[p.idx[0]]
+		if p.onStack {
+			slot = &frame[p.first]
 		}
 		var val reflect.Value
 
-		switch argType.Kind() {
-		case reflect.Float32:
-			// The caller passes a single-precision value, not a double:
-			// reinterpret the low 32 bits, do not convert a float64.
-			val = reflect.ValueOf(math.Float32frombits(uint32(word()))).Convert(argType)
-
-		case reflect.Float64:
-			val = reflect.ValueOf(math.Float64frombits(uint64(word()))).Convert(argType)
-
+		switch ca.kind {
 		case reflect.Bool:
-			// Bool comes from integer register
-			val = reflect.ValueOf(word() != 0)
+			// A C _Bool is one byte (bit 0 the value, bits 1-7 zero); the rest
+			// of its register or stack word is unspecified (psABI §3.2.3).
+			val = reflect.New(argType).Elem()
+			val.SetBool(*(*uint8)(unsafe.Pointer(slot)) != 0)
 
 		case reflect.Pointer:
-			// Pointers come from integer registers.
-			// The register contains the actual pointer value from C code.
-			// Using unsafe.Pointer is necessary to convert uintptr (from register)
-			// to Go pointer for reflection. This is safe because:
-			// 1. The pointer came from C code which is responsible for its lifetime
-			// 2. We're only using it for the duration of this callback invocation
-			// 3. reflect.NewAt creates a proper typed pointer from the address
-			w := word()
 			// Double-indirection: reinterpret uintptr bits as pointer without
 			// triggering checkptr arithmetic check (go.dev/issue/58625).
-			ptr := *(*unsafe.Pointer)(unsafe.Pointer(&w))
-			val = reflect.NewAt(argType.Elem(), ptr)
+			val = reflect.NewAt(argType.Elem(), *(*unsafe.Pointer)(unsafe.Pointer(slot)))
 
 		case reflect.UnsafePointer:
-			w := word()
-			val = reflect.ValueOf(*(*unsafe.Pointer)(unsafe.Pointer(&w)))
+			val = reflect.ValueOf(*(*unsafe.Pointer)(unsafe.Pointer(slot))).Convert(argType) // named unsafe.Pointer types too
 
 		case reflect.Struct:
 			// The struct's bytes as whole words: from its registers, one per
@@ -279,9 +296,12 @@ func callbackWrap(a *callbackArgs) {
 			val = val.Elem()
 
 		default:
-			// All other integer types (int, uint, int32, etc.)
-			value := word()
-			val = reflect.NewAt(argType, unsafe.Pointer(&value)).Elem()
+			// Integers, float32 and float64 (named types included): view the
+			// value in place, in the low bytes of its word (little-endian),
+			// with no boxing. The block outlives the call: reflect copies
+			// the value into the callee's frame. float32 is reinterpreted
+			// from its low 32 bits, never converted from a double.
+			val = reflect.NewAt(argType, unsafe.Pointer(slot)).Elem()
 		}
 
 		args[i] = val
