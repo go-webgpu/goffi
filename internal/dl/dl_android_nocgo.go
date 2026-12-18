@@ -95,14 +95,14 @@ var (
 
 func Dlopen(path string, mode int) (uintptr, error) {
 	pathBytes := append([]byte(path), 0)
-	args := androidDlopenArgs{
+	args := escape(&androidDlopenArgs{
 		fn:       androidDlopenStubABI0,
 		errorFn:  androidDlerrorStubABI0,
 		strdupFn: androidStrdupStubABI0,
 		path:     &pathBytes[0],
 		mode:     mode,
-	}
-	runtime_cgocall(androidDlopenWrapperABI0, unsafe.Pointer(&args))
+	})
+	runtime_cgocall(androidDlopenWrapperABI0, unsafe.Pointer(args))
 	if args.result == 0 {
 		return 0, fmt.Errorf("dlopen failed: %s", takeAndroidDlerror(args.error))
 	}
@@ -111,14 +111,14 @@ func Dlopen(path string, mode int) (uintptr, error) {
 
 func Dlsym(handle uintptr, name string) (uintptr, error) {
 	nameBytes := append([]byte(name), 0)
-	args := androidDlsymArgs{
+	args := escape(&androidDlsymArgs{
 		fn:       androidDlsymStubABI0,
 		errorFn:  androidDlerrorStubABI0,
 		strdupFn: androidStrdupStubABI0,
 		handle:   handle,
 		name:     &nameBytes[0],
-	}
-	runtime_cgocall(androidDlsymWrapperABI0, unsafe.Pointer(&args))
+	})
+	runtime_cgocall(androidDlsymWrapperABI0, unsafe.Pointer(args))
 	if args.result == 0 {
 		return 0, fmt.Errorf("dlsym failed: %s", takeAndroidDlerror(args.error))
 	}
@@ -142,7 +142,7 @@ func takeAndroidDlerror(ptr uintptr) string {
 		length++
 	}
 	message := string(unsafe.Slice((*byte)(messagePtr), length))
-	args := androidFreeArgs{fn: androidFreeStubABI0, ptr: ptr}
-	runtime_cgocall(androidFreeWrapperABI0, unsafe.Pointer(&args))
+	args := escape(&androidFreeArgs{fn: androidFreeStubABI0, ptr: ptr})
+	runtime_cgocall(androidFreeWrapperABI0, unsafe.Pointer(args))
 	return message
 }
