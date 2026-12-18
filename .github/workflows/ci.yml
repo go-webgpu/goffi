@@ -1148,16 +1148,27 @@ jobs:
     # Run even when a dependency did not succeed. With `if: success()` a cancelled
     # job (for example a macOS runner that never started) made this gate report
     # "skipped", and GitHub treats a skipped required check as satisfied — the
-    # merge queue then merged the pull request without it. Fail explicitly instead.
+    # merge queue then merged the pull request without it. A cancelled leg of a
+    # matrix job reports "abandoned" in needs, which a list of bad results misses,
+    # so require every needed result to be success. Fail explicitly, never skip.
     if: always()
     steps:
       - name: Check required jobs
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
         env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "::error::A required job did not succeed: $NEEDS"
-          exit 1
+          if [ -z "$RESULTS" ]; then
+            echo "::error::No required job results"
+            exit 1
+          fi
+          IFS=',' read -r -a results <<< "$RESULTS"
+          for result in "${results[@]}"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A required job did not succeed (results: $RESULTS): $NEEDS"
+              exit 1
+            fi
+          done
       - name: Success
         run: |
           echo "✅ All CI checks passed!"
