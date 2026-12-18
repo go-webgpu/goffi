@@ -101,7 +101,8 @@ func buildStructTestLib() error {
 	}
 	args := []string{"-shared", "-O2", "-o", soPath, srcPath}
 	if runtime.GOOS != "windows" {
-		args = []string{"-shared", "-fPIC", "-O2", "-o", soPath, srcPath}
+		// -pthread: the callback stress tests start C threads.
+		args = []string{"-shared", "-fPIC", "-O2", "-pthread", "-o", soPath, srcPath}
 	}
 	cmd := exec.Command(ccPath, args...)
 	cmd.Stderr = os.Stderr
@@ -149,7 +150,7 @@ func tripleMatchesGOARCH(triple string) bool {
 	return true
 }
 
-func requireStructLib(t *testing.T) {
+func requireStructLib(t testing.TB) {
 	t.Helper()
 	if structTestLib == nil {
 		t.Skip("C test library not available: " + structTestLibSkip)
