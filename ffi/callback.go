@@ -37,10 +37,13 @@ var callbacks struct {
 // The assembly code saves all CPU registers (both integer and SSE) into a contiguous
 // memory block following this structure.
 type callbackArgs struct {
-	_      structs.HostLayout
-	index  uintptr        // Callback index (0-1999)
-	args   unsafe.Pointer // Pointer to register/stack argument block
-	result uintptr        // Return value from Go callback, see callbackWrap
+	_        structs.HostLayout
+	index    uintptr        // Callback index (0-1999)
+	args     unsafe.Pointer // Pointer to register/stack argument block
+	result   uintptr        // RAX on return, see callbackWrap
+	result2  uintptr        // RDX on return: a struct's second INTEGER eightbyte
+	fresult  uintptr        // XMM0 on return
+	fresult2 uintptr        // XMM1 on return: a struct's second SSE eightbyte
 }
 
 // NewCallback registers a Go function as a C callback and returns a function pointer.
@@ -49,7 +52,7 @@ type callbackArgs struct {
 // Requirements:
 //   - fn must be a function (not nil)
 //   - fn can have multiple arguments of basic types (int, float, pointer, etc.)
-//   - fn can return at most one value of basic type
+//   - fn can return at most one value of basic type or a struct of them
 //   - Complex types (string, slice, map, chan, interface) are not supported
 //   - Maximum 2000 callbacks can be registered (program lifetime limit)
 //
@@ -133,6 +136,12 @@ func validateCallbackSignature(typ reflect.Type) int {
 			reflect.Uintptr, reflect.Float32, reflect.Float64,
 			reflect.Pointer, reflect.UnsafePointer, reflect.Bool:
 			// Valid return types
+		case reflect.Struct:
+			// Returned in registers, or through the caller's buffer when
+			// over 16 bytes (see callbackWrap). C has no empty struct.
+			if retType.Size() == 0 {
+				panic("ffi: unsupported callback return type: empty struct")
+			}
 		default:
 			panic("ffi: unsupported callback return type: " + retType.Kind().String())
 		}
@@ -183,11 +192,14 @@ var callbackWrap_call = callbackWrap
 //   - Integers: RDI, RSI, RDX, RCX, R8, R9 (6 registers, 48 bytes)
 //   - Stack arguments follow in memory, one 8-byte slot per scalar
 //
-// The return value is stored in a.result in its native register representation
-// (integers and pointers as is, float32 as math.Float32bits zero-extended,
-// float64 as math.Float64bits). The dispatcher loads a.result into both RAX and
-// XMM0; the register the caller does not read for the declared return type is
-// caller-saved, so writing both is ABI-neutral.
+// A scalar result is stored in a.result and a.fresult, which the dispatcher
+// loads into RAX and XMM0, in its native register representation (integers
+// and pointers as is, float32 as math.Float32bits zero-extended, float64 as
+// math.Float64bits); the register the caller does not read for the declared
+// return type is caller-saved, so writing both is ABI-neutral. A struct
+// result of up to 16 bytes goes one eightbyte per register by class:
+// result and result2 (RAX, RDX), fresult and fresult2 (XMM0, XMM1). A larger
+// one is copied to the caller's buffer, whose address goes back in RAX.
 //
 // This function uses reflection to dynamically convert the register values into
 // properly-typed Go values, which adds some overhead but provides type safety.
@@ -210,6 +222,13 @@ func callbackWrap(a *callbackArgs) {
 	// (counted by validateCallbackSignature), which the C caller wrote.
 	frame := unsafe.Slice((*uintptr)(a.args), callbackStackBase+stackWords)
 	var alloc archamd64.SysVAllocator
+
+	// A struct result over 16 bytes goes to a buffer of the caller's, whose
+	// address comes first, in RDI, before the arguments (psABI §3.2.3).
+	var sret uintptr
+	if callbackRetInMemory(typ) {
+		sret = frame[callbackSSERegs+alloc.GPR()]
+	}
 
 	// Build argument slice for reflection Call
 	args := make([]reflect.Value, numArgs)
@@ -314,6 +333,56 @@ func callbackWrap(a *callbackArgs) {
 			a.result = uintptr(math.Float32bits(float32(ret.Float())))
 		case reflect.Float64:
 			a.result = uintptr(math.Float64bits(ret.Float()))
+		case reflect.Struct:
+			callbackStructResult(a, ret, sret)
+			return
+		}
+		// A scalar result goes to RAX and XMM0 alike: the caller reads the
+		// one its type uses, and the other is caller-saved.
+		a.fresult = a.result
+	}
+}
+
+// callbackRetInMemory reports whether a callback of type typ returns a
+// struct through the buffer whose address the caller passes in RDI.
+func callbackRetInMemory(typ reflect.Type) bool {
+	if typ.NumOut() != 1 || typ.Out(0).Kind() != reflect.Struct {
+		return false
+	}
+	_, _, memory := callbackStructClasses(typ.Out(0))
+	return memory
+}
+
+// callbackStructResult returns the struct ret as the System V ABI does:
+// copied to the caller's buffer at sret, whose address goes back in RAX, or
+// for up to 16 bytes one eightbyte per register, INTEGER ones in RAX then
+// RDX and SSE ones in XMM0 then XMM1 (psABI §3.2.3), classified as for an
+// argument.
+func callbackStructResult(a *callbackArgs, ret reflect.Value, sret uintptr) {
+	t := ret.Type()
+	v := reflect.New(t)
+	v.Elem().Set(ret)
+	src := unsafe.Slice((*byte)(v.UnsafePointer()), t.Size())
+	if sret != 0 {
+		// Double indirection, as for pointer arguments (go.dev/issue/58625).
+		dst := unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&sret))), t.Size())
+		copy(dst, src)
+		a.result = sret
+		return
+	}
+	var words [2]uintptr
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), 16), src)
+	sse, n, _ := callbackStructClasses(t)
+	gpr := [2]*uintptr{&a.result, &a.result2}
+	xmm := [2]*uintptr{&a.fresult, &a.fresult2}
+	ng, ns := 0, 0
+	for k := range n {
+		if sse[k] {
+			*xmm[ns] = words[k]
+			ns++
+		} else {
+			*gpr[ng] = words[k]
+			ng++
 		}
 	}
 }
@@ -464,6 +533,9 @@ func placeCallbackArg(alloc *archamd64.SysVAllocator, t reflect.Type) callbackPl
 // of type typ occupy.
 func callbackStackWords(typ reflect.Type) int {
 	var alloc archamd64.SysVAllocator
+	if callbackRetInMemory(typ) {
+		alloc.GPR() // RDI: the address of the struct result's buffer
+	}
 	for i := range typ.NumIn() {
 		placeCallbackArg(&alloc, typ.In(i))
 	}
