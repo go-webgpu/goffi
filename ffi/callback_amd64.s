@@ -2071,7 +2071,10 @@ TEXT ·callbackDispatcher(SB), NOSPLIT|NOFRAME, $0
 	SUBQ $(24+callbackArgs__size), SP
 	MOVQ AX, (24+callbackArgs_index)(SP)  // callback index
 	MOVQ R8, (24+callbackArgs_args)(SP)   // address of args vector
-	MOVQ $0, (24+callbackArgs_result)(SP) // result
+	MOVQ $0, (24+callbackArgs_result)(SP)   // RAX on return
+	MOVQ $0, (24+callbackArgs_result2)(SP)  // RDX on return
+	MOVQ $0, (24+callbackArgs_fresult)(SP)  // XMM0 on return
+	MOVQ $0, (24+callbackArgs_fresult2)(SP) // XMM1 on return
 	LEAQ 24(SP), AX                       // take the address of callbackArgs
 
 	// Call cgocallback, which will call callbackWrap(frame).
@@ -2082,13 +2085,17 @@ TEXT ·callbackDispatcher(SB), NOSPLIT|NOFRAME, $0
 
 	CALL crosscall2(SB) // runtime.cgocallback(fn, frame, ctxt uintptr)
 
-	// Get callback result. callbackWrap stores it in its native register
-	// representation, so the same word serves both return registers: RAX for
-	// integer and pointer returns, XMM0 for float (low 32 bits) and double.
-	// XMM0 is caller-saved and unspecified for non-float returns, so writing
-	// it unconditionally is ABI-neutral (SysV psABI §3.2.3).
+	// Get callback result. callbackWrap fills all four return registers:
+	// a scalar result goes to RAX and XMM0 alike, a struct of up to 16
+	// bytes one eightbyte per register by class (RAX, RDX, XMM0, XMM1), and
+	// a larger one leaves the caller's buffer address in RAX. All four are
+	// caller-saved, so writing the ones the caller doesn't read is
+	// ABI-neutral (SysV psABI §3.2.3). POP_REGS_HOST_TO_ABI0 below doesn't
+	// touch them.
 	MOVQ (24+callbackArgs_result)(SP), AX
-	MOVQ AX, X0
+	MOVQ (24+callbackArgs_result2)(SP), DX
+	MOVQ (24+callbackArgs_fresult)(SP), X0
+	MOVQ (24+callbackArgs_fresult2)(SP), X1
 	ADDQ $(24+callbackArgs__size), SP     // remove callbackArgs struct
 
 	POP_REGS_HOST_TO_ABI0()
