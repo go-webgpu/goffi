@@ -491,6 +491,45 @@ jobs:
             exit 1
           fi
 
+      # The Go stable leg for macOS runs in this job, after the go.mod
+      # minimum: 12 macOS jobs per run (4 here, 4 in test-go-stable, 4 in
+      # link-compat) against the 5 concurrent hosted macOS runners left the
+      # tail of each matrix queued past ~15 minutes, where GitHub cancels it
+      # with zero steps. That fails the gate and evicts the PR from the merge
+      # queue. Six macOS jobs per run (4 here, 2 in link-compat), each
+      # running both Go versions, keep every command on both versions.
+      - name: Set up Go (stable, macOS)
+        if: runner.os == 'macOS'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Run tests (Go stable, macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          go version
+          go test -count=1 ./...
+
+      - name: Run tests with the race detector (Go stable, macOS, cgo=1)
+        if: runner.os == 'macOS' && matrix.cgo == '1'
+        shell: bash
+        run: go test -race -count=1 ./...
+
+      - name: Run tests with external and internal linking (Go stable, macOS, CGO_ENABLED=1)
+        if: runner.os == 'macOS' && matrix.cgo == '1'
+        shell: bash
+        run: |
+          failed=""
+          go test -count=1 -ldflags=-linkmode=external ./... || failed="$failed external"
+          go test -count=1 -ldflags=-linkmode=internal ./... || failed="$failed internal"
+          if [ -n "$failed" ]; then
+            echo "FAIL (-linkmode):$failed"
+            exit 1
+          fi
+
       # As a normal user TestSetuidEtc can only check that syscall.Set*id
       # fails with EPERM instead of panicking. As root it checks that every
       # thread of the process got the new credentials (glibc setxid
@@ -558,6 +597,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
         cgo: ['0', '1']
+        # macOS runs the stable leg inside the test job (see there).
+        exclude:
+          - { os: macos-latest, cgo: '0' }
+          - { os: macos-latest, cgo: '1' }
+          - { os: macos-15-intel, cgo: '0' }
+          - { os: macos-15-intel, cgo: '1' }
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -601,7 +646,7 @@ jobs:
   # enters goffi's go.mod. Windows has no dynamic-import stubs and is not
   # affected.
   link-compat:
-    name: Link compat - ${{ matrix.os }} - Go ${{ matrix.go }}
+    name: Link compat - ${{ matrix.os }} - ${{ (matrix.os == 'macos-latest' || matrix.os == 'macos-15-intel') && 'Go minimum + stable' || format('Go {0}', matrix.go) }}
     runs-on: ${{ matrix.os }}
     needs: [lint, formatting]
     env:
@@ -611,6 +656,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
         go: [minimum, stable]
+        # macOS runs both Go versions in the minimum job (see the steps below).
+        exclude:
+          - { os: macos-latest, go: stable }
+          - { os: macos-15-intel, go: stable }
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -632,6 +681,20 @@ jobs:
           cache-dependency-path: testdata/linktest/go.sum
 
       - name: Run linktest
+        run: sh scripts/run-linktest.sh
+
+      # macOS: the stable leg runs in the same job after the minimum
+      # (6 macOS jobs per run instead of 12; see the test job).
+      - name: Set up Go (stable, macOS)
+        if: matrix.go == 'minimum' && runner.os == 'macOS'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+          cache-dependency-path: testdata/linktest/go.sum
+
+      - name: Run linktest (Go stable, macOS)
+        if: matrix.go == 'minimum' && runner.os == 'macOS'
         run: sh scripts/run-linktest.sh
 
   # The cgo dl bridge (-tags goffi_cgo_dl) on the hosted Linux runners, amd64
