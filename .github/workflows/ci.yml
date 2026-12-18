@@ -1145,8 +1145,19 @@ jobs:
     # (see the note above the android-cross job).
     needs: [lint, lint-targets, formatting, platform-matrix, purego-coexistence, test, test-go-stable, readme-parity, test-cgo-dl, test-older-glibc, link-compat, tag-conflict, test-freebsd, test-netbsd, musl-alpine, benchmarks, quality-gate, elf-linking]
     runs-on: ubuntu-latest
-    if: success()
+    # Run even when a dependency did not succeed. With `if: success()` a cancelled
+    # job (for example a macOS runner that never started) made this gate report
+    # "skipped", and GitHub treats a skipped required check as satisfied — the
+    # merge queue then merged the pull request without it. Fail explicitly instead.
+    if: always()
     steps:
+      - name: Check required jobs
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "::error::A required job did not succeed: $NEEDS"
+          exit 1
       - name: Success
         run: |
           echo "✅ All CI checks passed!"
