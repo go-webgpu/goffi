@@ -26,3 +26,33 @@ func TestUnalignedArrayMemberGoesInMemory(t *testing.T) {
 		t.Errorf("classifyReturnAMD64 = %d, want ReturnViaPointer", got)
 	}
 }
+
+// sysvRetInMemory answers from the Flags PrepareCallInterface sets, so a
+// prepared small struct return does not walk its members on every call; a
+// CallInterface with Flags 0 falls back to the walk.
+func TestSysvRetInMemoryUsesPreparedFlags(t *testing.T) {
+	packed := &types.TypeDescriptor{Size: 5, Alignment: 1, Kind: types.StructType,
+		Members: []*types.TypeDescriptor{types.UInt8TypeDescriptor, types.SInt32TypeDescriptor}}
+	natural := &types.TypeDescriptor{Size: 16, Alignment: 8, Kind: types.StructType,
+		Members: []*types.TypeDescriptor{types.SInt64TypeDescriptor, types.SInt64TypeDescriptor}}
+	big := &types.TypeDescriptor{Size: 24, Alignment: 8, Kind: types.StructType}
+
+	if !sysvRetInMemory(&types.CallInterface{ReturnType: packed, Flags: types.ReturnViaPointer}) {
+		t.Error("packed struct with ReturnViaPointer: want true")
+	}
+	if !sysvRetInMemory(&types.CallInterface{ReturnType: packed}) {
+		t.Error("packed struct with Flags 0: want true from the member walk")
+	}
+	if sysvRetInMemory(&types.CallInterface{ReturnType: natural, Flags: types.ReturnStRaxRdx}) {
+		t.Error("natural 16-byte struct with ReturnStRaxRdx: want false")
+	}
+	if sysvRetInMemory(&types.CallInterface{ReturnType: natural}) {
+		t.Error("natural 16-byte struct with Flags 0: want false from the member walk")
+	}
+	if !sysvRetInMemory(&types.CallInterface{ReturnType: big}) {
+		t.Error("24-byte struct: want true")
+	}
+	if sysvRetInMemory(&types.CallInterface{ReturnType: types.SInt64TypeDescriptor, Flags: types.ReturnViaPointer}) {
+		t.Error("scalar return: want false")
+	}
+}
