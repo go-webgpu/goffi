@@ -192,9 +192,22 @@ func (a *SysVAllocator) placeArg(t *types.TypeDescriptor) sysvPlacement {
 }
 
 // sysvRetInMemory reports whether the result of cif is returned through a
-// hidden pointer, which takes RDI before any argument.
+// hidden pointer, which takes RDI before any argument. PrepareCallInterface
+// and callInterfaceForCall classify a struct result into cif.Flags, so a
+// prepared call answers from Flags without walking the descriptor on every
+// call. Only a CallInterface with Flags == 0 falls back to the member walk,
+// where an unaligned member makes a small struct MEMORY.
 func sysvRetInMemory(cif *types.CallInterface) bool {
-	return cif.ReturnType.Kind == types.StructType && sysvMemoryClass(cif.ReturnType)
+	if cif.ReturnType.Kind != types.StructType {
+		return false
+	}
+	if cif.ReturnType.Size > 16 {
+		return true
+	}
+	if cif.Flags != 0 {
+		return cif.Flags&types.ReturnViaPointer != 0
+	}
+	return sysvHasUnalignedMember(cif.ReturnType)
 }
 
 // sysvStackBytes returns the stack bytes the arguments of cif need.
