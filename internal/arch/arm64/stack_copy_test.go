@@ -147,3 +147,30 @@ func TestExecuteRestoresSPAndFP(t *testing.T) {
 	}
 	probeStack(t, words)
 }
+
+// TestExecuteRejectsWrappedArgumentSize checks a hand-built CallInterface
+// whose later scalar has a size near the top of uintptr: the stack sum must
+// not wrap into a small need and panic while the stack area is sized.
+func TestExecuteRejectsWrappedArgumentSize(t *testing.T) {
+	const stackArgs = 17 // past the 16-word local array, so the area would be sized again
+	for _, size := range []uintptr{^uintptr(0) - 135, ^uintptr(0) - 119} {
+		args := make([]*types.TypeDescriptor, 0, 8+stackArgs+1)
+		for range 8 + stackArgs {
+			args = append(args, types.SInt64TypeDescriptor)
+		}
+		args = append(args, &types.TypeDescriptor{Kind: types.UInt8Type, Size: size})
+		cif := &types.CallInterface{
+			ArgTypes:   args,
+			ArgCount:   len(args),
+			ReturnType: types.VoidTypeDescriptor,
+		}
+		vals := make([]int64, 8+stackArgs)
+		avalue := make([]unsafe.Pointer, len(args))
+		for i := range avalue {
+			avalue[i] = unsafe.Pointer(&vals[i%len(vals)])
+		}
+		if _, err := (&Implementation{}).Execute(cif, stackArgsProbeRaw, nil, avalue, 0); err == nil {
+			t.Errorf("argument of size %#x: accepted", size)
+		}
+	}
+}
