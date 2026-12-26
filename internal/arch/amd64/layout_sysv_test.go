@@ -47,10 +47,10 @@ func TestPlaceScalarMatchesPlace(t *testing.T) {
 				continue
 			}
 			reg, sse, word := fast.placeScalar(typ)
-			got := sysvPlacement{onStack: reg < 0, word: word}
+			got := sysvPlacement{onStack: reg < 0, word: uint32(word)}
 			got.sse[0] = sse
 			if reg >= 0 {
-				got.n, got.reg[0], got.word = 1, reg, 0
+				got.n, got.reg[0], got.word = 1, uint8(reg), 0
 			} else {
 				got.sse[0] = false
 			}
