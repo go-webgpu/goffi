@@ -208,7 +208,7 @@ ABI rules for returning structs depend on size:
 | `{float64, int64}` | SSE | INTEGER | XMM0 + RAX | `ReturnStXmm0Rax` |
 | `{float64, float64}` | SSE | SSE | XMM0 + XMM1 | `ReturnStXmm0Xmm1` |
 
-Classification is computed at CIF-prepare time (`classifyReturnAMD64` using `classifyEightbyte`), stored in `cif.Flags`, and dispatched in `handleReturn`. This matches libffi's `UNIX64_RET_ST_*` pattern.
+Classification is computed at CIF-prepare time by `classifyReturnAMD64` — System V 9-16 byte structs go through `classifySysvReturn9to16` (`sysvClassifySmall`), smaller and odd sizes through `classifyEightbyte` — stored in `cif.Flags`, and dispatched in `handleReturn`. This matches libffi's `UNIX64_RET_ST_*` pattern.
 - **> 16 bytes**: caller passes a hidden pointer as the first argument (sret)
 
 Implementation in `internal/arch/amd64/implementation.go`:

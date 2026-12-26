@@ -104,7 +104,7 @@ func (i *Implementation) handleReturn(
 		if size <= 8 || cif.Flags == types.ReturnInXMM64 || cif.Flags == types.ReturnInt64 {
 			// One eightbyte: XMM0 when it is SSE class (System V only, see
 			// classifyReturnAMD64), RAX otherwise. rvalue is the caller's
-			// struct, not a register-sized buffer: write exactly its size.
+			// struct, not a register-sized buffer: write min(size, 8) bytes.
 			// A 9-16 byte struct whose second eightbyte is padding comes
 			// back the same way, and its padding is left alone.
 			word := retVal
