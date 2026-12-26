@@ -19,6 +19,9 @@ type probeWordsResult struct {
 	Last  uintptr
 }
 
+// probeWordsSink holds a probe result in the heap for the allocation test.
+var probeWordsSink *probeWordsResult
+
 // probeStackWordsRaw is the raw C-ABI address of the probe in
 // call_arm64_test.s (no Go ABI wrapper): X0 is the output pointer, X1 the
 // number of stack words, and the words start at SP.
@@ -85,5 +88,60 @@ func TestCallNFloatErrnoCopiesLocalStackWords(t *testing.T) {
 			t.Errorf("call %d (%d words): callee read %#x/%#x/%#x, want %#x/%#x/%#x", iter, n,
 				out.First, out.Mid, out.Last, seed, seed+uintptr(n/2), seed+uintptr(n-1))
 		}
+	}
+}
+
+// TestCallNFloatErrnoRefillOnlyThePool checks that a stack-argument call on a
+// fresh pool block allocates only the block itself: the block carries its own
+// small stack-word array, so the words cost no separate allocation.
+func TestCallNFloatErrnoRefillOnlyThePool(t *testing.T) {
+	fn := probeStackWordsRaw
+	if fn == 0 {
+		t.Fatal("probeStackWordsRaw is 0")
+	}
+	out := new(probeWordsResult)
+	probeWordsSink = out
+	words := []uintptr{0x1111, 0x2222, 0x3333, 0x4444}
+	var gpr [8]uintptr
+	gpr[0] = uintptr(unsafe.Pointer(out))
+	gpr[1] = uintptr(len(words))
+	var fpr [8]uint64
+	call := func() {
+		CallNFloatErrno(fn, gpr, fpr, words, 0, 0)
+		runtime.KeepAlive(out)
+		runtime.KeepAlive(words)
+	}
+	call()
+	if out.First != words[0] || out.Last != words[len(words)-1] {
+		t.Fatalf("probe read %#x..%#x, want %#x..%#x", out.First, out.Last, words[0], words[len(words)-1])
+	}
+	if n := testing.AllocsPerRun(100, call); n != 0 {
+		t.Errorf("%v allocations per call in steady state, want 0", n)
+	}
+	// On a fresh pool every call makes the pool's block. Hold the warmed
+	// blocks aside so each measured call has to make a new one; a call with
+	// stack words must allocate no more than a call without: the words fit in
+	// the block itself.
+	held := make([]*syscallArgs, 0, 128)
+	defer func() {
+		for _, a := range held {
+			syscallArgsPool.Put(a)
+		}
+	}()
+	fresh := func(stack []uintptr) float64 {
+		return testing.AllocsPerRun(20, func() {
+			held = append(held, syscallArgsPool.Get().(*syscallArgs))
+			var g [8]uintptr
+			g[0] = gpr[0]
+			g[1] = uintptr(len(stack))
+			CallNFloatErrno(fn, g, fpr, stack, 0, 0)
+			runtime.KeepAlive(out)
+			runtime.KeepAlive(stack)
+		})
+	}
+	plain, stacked := fresh(nil), fresh(words)
+	if stacked != plain {
+		t.Errorf("on a fresh pool block: a stack-argument call allocated %v times per call, a call without stack words %v; the words must add none",
+			stacked, plain)
 	}
 }

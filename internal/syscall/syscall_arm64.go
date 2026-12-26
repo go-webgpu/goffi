@@ -15,8 +15,20 @@ func runtime_cgocall(fn uintptr, arg unsafe.Pointer) int32
 
 // syscallArgsPool recycles the per-call argument/return block. The block must
 // live in non-moving memory (see callNFloat): pooling keeps it heap-resident and
-// reused, so the move-safe path costs no per-call allocation in steady state.
-var syscallArgsPool = sync.Pool{New: func() any { return new(syscallArgs) }}
+// reused, so a warmed block whose word capacity covers the call costs no
+// per-call allocation. A block the pool makes anew carries smallStackWords
+// stack words, so refilling the pool after a collection emptied it is one
+// allocation, made inside the pool. A call that needs more words than the
+// block currently holds allocates a fresh words slice; the block retains that
+// slice for reuse.
+var syscallArgsPool = sync.Pool{New: func() any {
+	a := new(syscallArgs)
+	a.words = a.small[:0]
+	return a
+}}
+
+// smallStackWords is how many stack words the block itself holds.
+const smallStackWords = 16
 
 // syscallArgs is the block syscallN reads its arguments from and writes the
 // results to. AAPCS64 uses X0-X7 and D0-D7 for arguments; the rest go on the
@@ -38,8 +50,11 @@ type syscallArgs struct {
 	errno                          uintptr // captured C errno
 	errnoFn                        uintptr // address of __errno_location/__error; 0 = skip
 	// words backs stack: the stack arguments are copied here, into the pooled
-	// block, so the caller's slice can live on the goroutine stack.
+	// block, so the caller's slice can live on the goroutine stack. It is
+	// small until a call needs more. Neither is part of the layout syscallN
+	// sees.
 	words []uintptr
+	small [smallStackWords]uintptr
 }
 
 // syscallN is implemented in syscall_unix_arm64.s
@@ -95,7 +110,6 @@ func CallNFloatErrno(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stack []uintptr,
 		words = make([]uintptr, len(stack))
 	}
 	words = words[:len(stack)]
-	copy(words, stack)
 
 	*args = syscallArgs{
 		fn: fn,
@@ -114,6 +128,8 @@ func CallNFloatErrno(fn uintptr, gpr [8]uintptr, fpr [8]uint64, stack []uintptr,
 		errnoFn: errnoFn,
 		words:   words,
 	}
+	// After the assignment, which zeroes small: words may be small.
+	copy(words, stack)
 	if len(words) > 0 {
 		// The address of heap memory that args.words keeps alive and that the
 		// GC does not move; syscallN copies the words before the C call.
