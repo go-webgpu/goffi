@@ -25,9 +25,16 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 	case types.DoubleType:
 		return types.ReturnInXMM64
 	case types.StructType:
-		if runtime.GOOS != "windows" && sysvMemoryClass(t) {
-			// MEMORY class: sret pointer (also for small packed structs).
-			return types.ReturnViaPointer | types.ReturnVoid
+		if runtime.GOOS != "windows" {
+			if t.Size > 8 && t.Size <= 16 {
+				// One walk: MEMORY (unaligned member), a trailing padding
+				// eightbyte, or the two return registers.
+				return classifySysvReturn9to16(t)
+			}
+			if t.Size <= 16 && sysvHasUnalignedMember(t) {
+				// MEMORY class: sret pointer (also for small packed structs).
+				return types.ReturnViaPointer | types.ReturnVoid
+			}
 		}
 		// System V: a struct of one eightbyte whose members are all float or
 		// double is SSE class and comes back in XMM0 ({float}, {double},
@@ -35,13 +42,6 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 		// their members.
 		if runtime.GOOS != "windows" && t.Size <= 8 && classifyEightbyte(t, 0, t.Size) {
 			return types.ReturnInXMM64
-		}
-		if runtime.GOOS != "windows" && t.Size <= 16 && sysvOneEightbyte(t) {
-			// The second eightbyte is padding: returned as an 8-byte struct.
-			if classifyEightbyte(t, 0, 8) {
-				return types.ReturnInXMM64
-			}
-			return types.ReturnInt64
 		}
 		switch t.Size {
 		case 1:
@@ -58,8 +58,9 @@ func classifyReturnAMD64(t *types.TypeDescriptor, abi types.CallingConvention) i
 				// Win64 ABI: structs not exactly 1/2/4/8 bytes are returned by reference.
 				return types.ReturnViaPointer | types.ReturnVoid
 			}
-			// 9-16B on Unix: classify each eightbyte independently per SysV ABI §3.2.3.
-			// INTEGER wins over SSE within an eightbyte.
+			// Odd Unix sizes (3, 5, 6, 7 bytes; 1, 2, 4 and 8 returned above
+			// and 9-16 classified in classifySysvReturn9to16): classify each
+			// eightbyte; INTEGER wins over SSE within one.
 			eb0SSE := classifyEightbyte(t, 0, 8)
 			eb1SSE := classifyEightbyte(t, 8, t.Size)
 			switch {
@@ -98,22 +99,49 @@ func sysvHasUnalignedMember(t *types.TypeDescriptor) bool {
 	return s.unaligned
 }
 
-// sysvOneEightbyte reports whether struct t, of 9 to 16 bytes, has a
-// second eightbyte of padding only, so that it is passed and returned as
-// one eightbyte (see sysvStruct.eightbytes).
-func sysvOneEightbyte(t *types.TypeDescriptor) bool {
-	if t.Size <= 8 || t.Size > 16 {
-		return false
-	}
+// sysvClassifySmall classifies a struct of at most 16 bytes in one walk.
+// sse reports whether each of the n eightbytes that take a register is SSE
+// (false is INTEGER), and memory is the System V MEMORY class (an unaligned
+// member). A second eightbyte that only holds padding takes no register and
+// is not counted in n (see sysvStruct.eightbytes).
+func sysvClassifySmall(t *types.TypeDescriptor) (sse [2]bool, n int, memory bool) {
 	s := sysvStruct{limit: t.Size}
 	s.walk(t, 0)
-	return s.eightbytes(t.Size) == 1
+	if s.unaligned {
+		return sse, 0, true
+	}
+	n = s.eightbytes(t.Size)
+	for i := range n {
+		sse[i] = s.field[i] && !s.integer[i]
+	}
+	return sse, n, false
 }
 
-// sysvMemoryClass reports whether struct t has class MEMORY under System V
-// AMD64: larger than two eightbytes, or holding an unaligned member.
-func sysvMemoryClass(t *types.TypeDescriptor) bool {
-	return t.Size > 16 || sysvHasUnalignedMember(t)
+// classifySysvReturn9to16 classifies a 9-16 byte struct result on System V.
+// One walk finds MEMORY (an unaligned member), how many eightbytes take a
+// register (a second eightbyte of padding takes none), and their classes.
+func classifySysvReturn9to16(t *types.TypeDescriptor) int {
+	sse, n, memory := sysvClassifySmall(t)
+	if memory {
+		return types.ReturnViaPointer | types.ReturnVoid
+	}
+	if n == 1 {
+		// The second eightbyte is padding: returned as an 8-byte struct.
+		if sse[0] {
+			return types.ReturnInXMM64
+		}
+		return types.ReturnInt64
+	}
+	switch {
+	case sse[0] && sse[1]:
+		return types.ReturnStXmm0Xmm1 // {SSE, SSE}     — XMM0 : XMM1
+	case sse[0]:
+		return types.ReturnStXmm0Rax // {SSE, INTEGER} — XMM0 : RAX
+	case sse[1]:
+		return types.ReturnStRaxXmm0 // {INTEGER, SSE} — RAX  : XMM0
+	default:
+		return types.ReturnStRaxRdx // {INTEGER, INTEGER} — RAX : RDX
+	}
 }
 
 // classifyEightbyte reports whether the eightbyte [startOff, endOff) of struct
@@ -265,16 +293,27 @@ func classifyArgumentAMD64(t *types.TypeDescriptor, abi types.CallingConvention)
 	case types.FloatType, types.DoubleType:
 		res.SSECount = 1
 	case types.StructType:
-		if t.Size > 16 || (runtime.GOOS != "windows" && sysvHasUnalignedMember(t)) {
+		switch {
+		case t.Size > 16:
 			// MEMORY class: passed on the stack. No GP or SSE registers consumed.
 			// The caller copies the struct bytes; the callee receives a copy on its stack frame.
-		} else {
+		case runtime.GOOS != "windows":
+			sse, n, memory := sysvClassifySmall(t)
+			if memory {
+				// MEMORY class: an unaligned member, passed on the stack.
+				break
+			}
+			for i := range n {
+				if sse[i] {
+					res.SSECount++
+				} else {
+					res.GPRCount++
+				}
+			}
+		default:
 			// Walk members to classify each eightbyte independently.
 			// System V AMD64 ABI §3.2.3 merge rule: INTEGER wins over SSE.
 			nEightbytes := int(math.Ceil(float64(t.Size) / 8))
-			if runtime.GOOS != "windows" && sysvOneEightbyte(t) {
-				nEightbytes = 1
-			}
 			for eb := 0; eb < nEightbytes; eb++ {
 				startOff := uintptr(eb * 8)
 				endOff := startOff + 8

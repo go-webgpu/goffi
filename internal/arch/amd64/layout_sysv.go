@@ -103,17 +103,9 @@ func sysvClasses(t *types.TypeDescriptor) (sse [2]bool, n int, memory bool) {
 		if t.Size > 16 {
 			return sse, 0, true
 		}
-		// One walk gives the MEMORY class and both eightbyte classes.
-		s := sysvStruct{limit: t.Size}
-		s.walk(t, 0)
-		if s.unaligned {
-			return sse, 0, true
-		}
-		n = s.eightbytes(t.Size)
-		for i := range n {
-			sse[i] = s.field[i] && !s.integer[i]
-		}
-		return sse, n, false
+		// One walk gives the MEMORY class, the registers the struct takes
+		// (a trailing padding eightbyte takes none) and both classes.
+		return sysvClassifySmall(t)
 	default:
 		return sse, 1, false
 	}
