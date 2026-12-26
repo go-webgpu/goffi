@@ -610,3 +610,10 @@ float pad_take_f(struct pad_f s, int64_t x, double y) { return s.v[0] + 2 * s.v[
 struct pad_d pad_ret_d(double d) { struct pad_d s = {d}; return s; }
 struct pad_u16 pad_ret_u16(uint16_t v) { struct pad_u16 s = {v}; return s; }
 struct pad_f pad_ret_f(float a, float b) { struct pad_f s = {{a, b}}; return s; }
+
+// A nested opaque 8-byte member (a descriptor with no members) in the second
+// eightbyte is INTEGER, not padding: {double d; uint64_t u;} aligned(16).
+struct __attribute__((aligned(16))) pad_opaque_two { double d; uint64_t u; };
+double pad_opaque_take(struct pad_opaque_two s, int64_t x, double y) {
+    return s.d + (double)s.u + 10 * (double)x + 100 * y;
+}
