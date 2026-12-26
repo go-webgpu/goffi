@@ -173,6 +173,24 @@ func (a *SysVAllocator) place(t *types.TypeDescriptor) sysvPlacement {
 	return p
 }
 
+// placeArg assigns one argument a placement. Non-struct arguments take the
+// scalar fast path (placeScalar); struct arguments go through place, which
+// classifies their members.
+func (a *SysVAllocator) placeArg(t *types.TypeDescriptor) sysvPlacement {
+	if t.Kind != types.StructType {
+		reg, sse, word := a.placeScalar(t)
+		var p sysvPlacement
+		if reg < 0 {
+			p.onStack = true
+			p.word = uint32(word)
+			return p
+		}
+		p.n, p.sse[0], p.reg[0] = 1, sse, uint8(reg)
+		return p
+	}
+	return a.place(t)
+}
+
 // sysvRetInMemory reports whether the result of cif is returned through a
 // hidden pointer, which takes RDI before any argument.
 func sysvRetInMemory(cif *types.CallInterface) bool {
@@ -186,11 +204,7 @@ func sysvStackBytes(cif *types.CallInterface) uintptr {
 		a.GPR()
 	}
 	for _, t := range cif.ArgTypes {
-		if t.Kind == types.StructType {
-			a.place(t)
-		} else {
-			a.placeScalar(t)
-		}
+		a.placeArg(t)
 	}
 	return a.StackBytes()
 }
