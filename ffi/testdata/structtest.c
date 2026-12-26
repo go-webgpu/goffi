@@ -626,7 +626,8 @@ int64_t stack_i64x40(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4,
 }
 
 // After the registers are full: narrow integers (packed by Apple), a float,
-// a 16-byte struct and doubles, 96 bytes of stack on standard AAPCS64.
+// a 16-byte struct and doubles, 88 bytes of stack on standard AAPCS64 (64 on
+// Apple).
 double stack_mix_past56(int64_t r0, int64_t r1, int64_t r2, int64_t r3,
                         int64_t r4, int64_t r5, int64_t r6, int64_t r7,
                         double d0, double d1, double d2, double d3,
