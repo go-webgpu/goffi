@@ -126,8 +126,8 @@ TEXT syscallN(SB), NOSPLIT|NOFRAME, $0
 | **Stack Alignment** | 16-byte | 16-byte | 16-byte |
 | **Int Return** | RAX | RAX | X0 |
 | **Float Return** | XMM0 | XMM0 | D0 |
-| **Struct ≤8B** | RAX (XMM0 if all members are float/double) | RAX if 1, 2, 4 or 8 bytes, else hidden sret pointer | X0 (S0/D0 for a single float/double) |
-| **Struct 9-16B** | RAX + RDX (per eightbyte class) | Hidden sret pointer | X0 + X1 |
+| **Struct ≤8B** | RAX (XMM0 if all members are float/double); hidden sret pointer if a member is unaligned | RAX if 1, 2, 4 or 8 bytes, else hidden sret pointer | X0 (S0/D0 for a single float/double) |
+| **Struct 9-16B** | RAX + RDX (per eightbyte class); hidden sret pointer if a member is unaligned | Hidden sret pointer | X0 + X1 |
 | **Struct >16B** | Hidden sret pointer | Hidden sret pointer | Hidden sret pointer |
 | **HFA** | N/A | N/A | S0-S3 / D0-D3 (up to 4 float or double members) |
 
@@ -144,6 +144,7 @@ Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 - **≤ 8 bytes**: single eightbyte. If all fields in it are float/double → SSE (XMM register). Otherwise → INTEGER (GP register). INTEGER wins over SSE within the same eightbyte (merge rule). Fields of nested structs are classified by their offsets, at any depth.
 - **9-16 bytes**: two eightbytes, each classified independently with the same rule.
 - **\> 16 bytes**: MEMORY class. Caller copies struct bytes onto the stack in 8-byte words.
+- **A member off its natural alignment** (a packed struct, at any nesting depth, whatever the struct's size): MEMORY class too — passed on the stack and returned through a hidden pointer. The kind decides the alignment a member is checked against (1, 2, 4 or 8; a nested struct takes its largest member's), so an array written as one scalar member of the array's size stays aligned. A struct's own `Alignment`, when smaller than a member's, caps that member's alignment only if the layout does not otherwise fit the declared `Size`, as `#pragma pack(n)` does; a normal struct whose `Alignment` is merely set too low keeps its natural layout. A descriptor with a size but no members cannot be checked and is classified by size alone.
 
 `internal/arch/amd64/layout_sysv.go` assigns every argument its registers or stack words, as libffi does (`ffi_prep_cif_machdep` and `ffi_call_int` in `src/x86/ffi64.c`): an argument goes in registers only if every one of its eightbytes gets a register of its class; otherwise the whole argument goes on the stack and the registers left stay free for later arguments. `PrepareCallInterface`, the call (`call_unix.go`) and the callback decoder (`ffi/callback.go`) use the same allocator. The stack area is sized from the arguments, up to 64 KiB (`amd64.MaxStackBytes`); a call that needs more returns `ErrTooManyArguments` at prepare time, or an error at call time for a hand-built `CallInterface`. Eightbyte classification: `classifyEightbyte` in `classification.go`.
 
