@@ -19,7 +19,12 @@ type probeWordsResult struct {
 	Last  uintptr
 }
 
-// probeWordsSink holds a probe result in the heap for the allocation test.
+// probeWordsSink keeps probe results on the heap. The probe writes through a
+// pointer passed as a uintptr, which the runtime does not track: a result on
+// the goroutine stack would be copied away by a stack move while the call
+// runs (growth at CallNFloatErrno's prologue, as under -race), leaving the
+// probe writing to the old copy. Assigned by callProbeStack and the
+// allocation test.
 var probeWordsSink *probeWordsResult
 
 // probeStackWordsRaw is the raw C-ABI address of the probe in
@@ -32,6 +37,7 @@ var probeStackWordsRaw uintptr
 func callProbeStack(t *testing.T, stack []uintptr) probeWordsResult {
 	t.Helper()
 	out := new(probeWordsResult)
+	probeWordsSink = out // forces out to the heap; see probeWordsSink
 	fn := probeStackWordsRaw
 	if fn == 0 {
 		t.Fatal("probeStackWordsRaw is 0")
