@@ -27,10 +27,10 @@ func loadWord(p unsafe.Pointer, n uintptr) uintptr {
 const smallStackWords = 16
 
 // smallArgs is how many arguments a call keeps placements for on its stack.
-// A call with more arguments is sized by one pass and places each argument in
-// the value loop (a second pass, as main did), so no argument count allocates
-// and the array bounds no valid call: zero-size structs take no register or
-// stack word, so a call may carry any number of arguments.
+// Above it, a separate sizing pass is followed by placement in the value loop,
+// so the fixed array does not truncate calls or grow placement storage. The
+// stack-word buffer still allocates above smallStackWords. Zero-size structs
+// occupy no register or stack word, so no fixed ABI argument-count limit applies.
 const smallArgs = 16
 
 func (i *Implementation) Execute(
@@ -71,7 +71,7 @@ func (i *Implementation) Execute(
 	// area and then say where each value goes. Above smallArgs the placements
 	// are not kept: the stack area is sized by sysvStackBytes and each
 	// argument is placed in the value loop below, so the array never truncates
-	// a call and no argument count allocates.
+	// a call and placement storage does not grow.
 	var alloc SysVAllocator
 	var places []sysvPlacement
 	var stackBytes uintptr
