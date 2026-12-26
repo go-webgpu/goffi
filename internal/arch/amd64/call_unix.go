@@ -26,7 +26,11 @@ func loadWord(p unsafe.Pointer, n uintptr) uintptr {
 // smallStackWords is how many stack words a call places without allocating.
 const smallStackWords = 16
 
-// smallArgs is how many arguments a call places without allocating.
+// smallArgs is how many arguments a call keeps placements for on its stack.
+// A call with more arguments is sized by one pass and places each argument in
+// the value loop (a second pass, as main did), so no argument count allocates
+// and the array bounds no valid call: zero-size structs take no register or
+// stack word, so a call may carry any number of arguments.
 const smallArgs = 16
 
 func (i *Implementation) Execute(
@@ -42,33 +46,62 @@ func (i *Implementation) Execute(
 	// PrepareCallInterface.
 	// An argument larger than the whole stack area cannot fit, and checking
 	// it first keeps the sum in sysvStackBytes from wrapping around.
+	hasStruct := false
 	for _, argType := range cif.ArgTypes {
+		if argType.Kind == types.StructType {
+			hasStruct = true
+		}
 		if argType.Size > MaxStackBytes {
 			return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes of stack the amd64 call path supports",
 				argType.Size, MaxStackBytes)
 		}
 	}
-	// Each argument is classified and placed once, here: the placements size
-	// the stack area and then say where each value goes.
-	var (
-		alloc       SysVAllocator
-		smallPlaces [smallArgs]sysvPlacement
-	)
-	places := smallPlaces[:0]
-	if len(cif.ArgTypes) > smallArgs {
-		places = make([]sysvPlacement, 0, len(cif.ArgTypes))
-	}
 	// A struct result in memory is returned through caller memory whose
 	// address is the hidden first argument in RDI; the callee writes the
 	// result there directly.
 	sret := sysvRetInMemory(cif)
-	if sret {
-		alloc.GPR()
+	// Calls with no struct argument size the stack and place values with the
+	// scalar fast path only: placeScalar is cheap enough to run in both loops,
+	// while the stored placements below cost scalar-only calls more than they
+	// save.
+	//
+	// Calls with a struct classify their arguments with place, which walks
+	// struct members. On the common path (at most smallArgs arguments) each
+	// argument is classified and placed once: the placements size the stack
+	// area and then say where each value goes. Above smallArgs the placements
+	// are not kept: the stack area is sized by sysvStackBytes and each
+	// argument is placed in the value loop below, so the array never truncates
+	// a call and no argument count allocates.
+	var alloc SysVAllocator
+	var places []sysvPlacement
+	var stackBytes uintptr
+	keepPlaces := false
+	switch {
+	case !hasStruct:
+		var sizer SysVAllocator
+		if sret {
+			sizer.GPR()
+		}
+		for _, argType := range cif.ArgTypes {
+			sizer.placeScalar(argType)
+		}
+		stackBytes = sizer.StackBytes()
+	case len(cif.ArgTypes) <= smallArgs:
+		keepPlaces = true
+		if sret {
+			alloc.GPR()
+		}
+		// Declared here, not with the other locals, so a call without a
+		// struct argument never zeroes the array.
+		smallPlaces := [smallArgs]sysvPlacement{}
+		places = smallPlaces[:len(cif.ArgTypes)]
+		for idx, argType := range cif.ArgTypes {
+			places[idx] = alloc.placeArg(argType)
+		}
+		stackBytes = alloc.StackBytes()
+	default:
+		stackBytes = sysvStackBytes(cif)
 	}
-	for _, argType := range cif.ArgTypes {
-		places = append(places, alloc.place(argType))
-	}
-	stackBytes := alloc.StackBytes()
 	if stackBytes > MaxStackBytes {
 		return 0, fmt.Errorf("goffi: arguments need %d bytes of stack, the amd64 call path supports %d",
 			stackBytes, MaxStackBytes)
@@ -88,44 +121,72 @@ func (i *Implementation) Execute(
 		*(*uintptr)(unsafe.Pointer(&sse[reg])) = bits
 	}
 
-	if sret {
-		gpr[0] = uintptr(rvalue) // RDI, taken first above
-	}
-
 	// ffi.CallFunctionContext has checked that avalue holds a value for every
 	// argument type.
-	for idx, argType := range cif.ArgTypes {
-		val := avalue[idx]
-		p := &places[idx]
+	if !hasStruct {
+		if sret {
+			gpr[0] = uintptr(rvalue) // RDI, taken first
+		}
+		placer := SysVAllocator{}
+		if sret {
+			placer.GPR()
+		}
+		for idx, argType := range cif.ArgTypes {
+			w := scalarWord(argType, avalue[idx])
+			switch reg, sse, word := placer.placeScalar(argType); {
+			case reg < 0:
+				stack[word] = w
+			case sse:
+				setSSE(uint8(reg), w)
+			default:
+				gpr[reg] = w
+			}
+		}
+	} else {
+		if sret {
+			gpr[0] = uintptr(rvalue) // RDI, taken first
+			if !keepPlaces {
+				alloc.GPR() // the value loop places arguments into alloc
+			}
+		}
+		for idx, argType := range cif.ArgTypes {
+			val := avalue[idx]
+			var p sysvPlacement
+			if keepPlaces {
+				p = places[idx]
+			} else {
+				p = alloc.placeArg(argType)
+			}
 
-		if argType.Kind == types.StructType {
-			if p.onStack {
-				sz := argType.Size
-				for off := uintptr(0); off < sz; off += 8 {
-					stack[int(p.word)+int(off/8)] = loadWord(unsafe.Add(val, off), min(8, sz-off))
+			if argType.Kind == types.StructType {
+				if p.onStack {
+					sz := argType.Size
+					for off := uintptr(0); off < sz; off += 8 {
+						stack[int(p.word)+int(off/8)] = loadWord(unsafe.Add(val, off), min(8, sz-off))
+					}
+					continue
+				}
+				for k := range int(p.n) {
+					off := uintptr(k) * 8
+					w := loadWord(unsafe.Add(val, off), min(8, argType.Size-off))
+					if p.sse[k] {
+						setSSE(p.reg[k], w)
+					} else {
+						gpr[p.reg[k]] = w
+					}
 				}
 				continue
 			}
-			for k := range int(p.n) {
-				off := uintptr(k) * 8
-				w := loadWord(unsafe.Add(val, off), min(8, argType.Size-off))
-				if p.sse[k] {
-					setSSE(p.reg[k], w)
-				} else {
-					gpr[p.reg[k]] = w
-				}
-			}
-			continue
-		}
 
-		w := scalarWord(argType, val)
-		switch {
-		case p.onStack:
-			stack[p.word] = w
-		case p.sse[0]:
-			setSSE(p.reg[0], w)
-		default:
-			gpr[p.reg[0]] = w
+			w := scalarWord(argType, val)
+			switch {
+			case p.onStack:
+				stack[p.word] = w
+			case p.sse[0]:
+				setSSE(p.reg[0], w)
+			default:
+				gpr[p.reg[0]] = w
+			}
 		}
 	}
 
