@@ -189,25 +189,28 @@ func packAlign(t *types.TypeDescriptor) uintptr {
 
 // sysvStruct is what one walk over the scalar members of a struct finds:
 // whether a member is unaligned, which makes the struct MEMORY class, and for
-// each of the first two eightbytes whether a member starts in it and whether
+// each of the first two eightbytes whether a member occupies it and whether
 // one of those is not a float or double. The call path walks every struct
 // argument on every call, so the walk takes no closures and does no work per
 // array element.
 type sysvStruct struct {
 	limit     uintptr // members that start at or past limit are not counted
 	unaligned bool
-	field     [2]bool // a member starts in the eightbyte
-	integer   [2]bool // a member that is not float or double starts in it
+	field     [2]bool // a member starts in or covers the eightbyte
+	integer   [2]bool // a member that is not float or double starts in or covers it
 }
 
 // walk visits the non-struct members of struct t, placed at base, nested
-// structs included. Offsets follow each member's alignment, or its natural
-// alignment when Alignment is 0, capped as packAlign says, as in C.
-func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
+// structs included, and reports whether it found any member. Offsets follow
+// each member's alignment, or its natural alignment when Alignment is 0,
+// capped as packAlign says, as in C. A nested struct with no members is
+// opaque: cover records the bytes it takes as INTEGER.
+func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) bool {
 	// packAlign walks the members once more, so it runs only for a struct
 	// whose Alignment is below a member's: never for a natural struct.
 	packCap, capKnown := uintptr(0), false
 	var offset uintptr
+	covered := false
 	for _, m := range t.Members {
 		if m == nil {
 			continue
@@ -225,9 +228,13 @@ func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
 		off := base + offset
 		switch k := scalarAlign(m.Kind); {
 		case m.Kind == types.StructType:
-			s.walk(m, off)
+			if !s.walk(m, off) {
+				s.cover(off, m.Size)
+			}
+			covered = true
 		case m.Size > k && m.Size%k == 0:
 			s.array(m, off, k)
+			covered = true
 		default:
 			// One scalar, the common case, kept free of calls.
 			if off%k != 0 {
@@ -239,8 +246,27 @@ func (s *sysvStruct) walk(t *types.TypeDescriptor, base uintptr) {
 					s.integer[eb] = true
 				}
 			}
+			covered = true
 		}
 		offset += m.Size
+	}
+	return covered
+}
+
+// cover records that an opaque nested struct of size bytes at off occupies
+// its eightbytes. With no member kind to classify, every eightbyte it touches
+// is INTEGER: it occupies the eightbyte and is never NO_CLASS padding.
+func (s *sysvStruct) cover(off, size uintptr) {
+	if off >= s.limit || size == 0 {
+		return
+	}
+	if size > s.limit-off {
+		size = s.limit - off
+	}
+	last := (off + size - 1) / 8
+	for eb := off / 8; eb <= last && eb < 2; eb++ {
+		s.field[eb] = true
+		s.integer[eb] = true
 	}
 }
 

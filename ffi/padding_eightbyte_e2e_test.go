@@ -64,7 +64,9 @@ func TestPaddingEightbyte_E2E(t *testing.T) {
 		t.Errorf("pad_take_u16({0xBEEF}, 2, 3) = %d, want %d", n, 0xBEEF+200000+30)
 	}
 
-	// The result fills the first eightbyte; the padding is left alone.
+	// The result fills the first eightbyte; the second-eightbyte padding is
+	// left alone (padding inside the first eightbyte, as in pad_u16, may be
+	// written from the return register).
 	untouched := bytes.Repeat([]byte{0xEE}, 8)
 	out := [16]byte(bytes.Repeat([]byte{0xEE}, 16))
 	v := 2.25
@@ -102,5 +104,35 @@ func TestPaddingEightbyte_E2E(t *testing.T) {
 	gotB := math.Float32frombits(binary.LittleEndian.Uint32(out[4:8]))
 	if gotA != fa || gotB != fb || !bytes.Equal(out[8:], untouched) {
 		t.Errorf("pad_ret_f(1.25, 3.5) = %v, %v, padding %x; want %v, %v and untouched padding", gotA, gotB, out[8:], fa, fb)
+	}
+}
+
+// A nested memberless (opaque) struct in the second eightbyte occupies it as
+// INTEGER, so the parent takes two registers and is not collapsed to one.
+func TestPaddingEightbyte_OpaqueNestedE2E(t *testing.T) {
+	requireStructLib(t)
+	fn, err := GetSymbol(structTestLib, "pad_opaque_take")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opaqueTwo := &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16,
+		Members: []*types.TypeDescriptor{types.DoubleTypeDescriptor,
+			{Kind: types.StructType, Size: 8, Alignment: 8}}}
+	var cif types.CallInterface
+	if err := PrepareCallInterface(&cif, types.DefaultCall, types.DoubleTypeDescriptor,
+		[]*types.TypeDescriptor{opaqueTwo, types.SInt64TypeDescriptor, types.DoubleTypeDescriptor}); err != nil {
+		t.Fatal(err)
+	}
+	var s [16]byte
+	binary.LittleEndian.PutUint64(s[:8], math.Float64bits(1.5))
+	binary.LittleEndian.PutUint64(s[8:], 7)
+	x, y := int64(2), 3.0
+	var got float64
+	if _, err := CallFunction(&cif, fn, unsafe.Pointer(&got),
+		[]unsafe.Pointer{unsafe.Pointer(&s[0]), unsafe.Pointer(&x), unsafe.Pointer(&y)}); err != nil {
+		t.Fatal(err)
+	}
+	if got != 328.5 {
+		t.Errorf("pad_opaque_take({1.5, 7}, 2, 3) = %v, want 328.5", got)
 	}
 }

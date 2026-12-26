@@ -178,4 +178,29 @@ func TestSysV_PaddingEightbyteNegativeControls(t *testing.T) {
 			t.Errorf("empty first eightbyte: classifyReturnAMD64 = %d, want ReturnStRaxXmm0", got)
 		}
 	})
+
+	t.Run("nested memberless second eightbyte stays two", func(t *testing.T) {
+		// {double; nested struct {8 bytes, no members}}: the opaque 8-byte
+		// member occupies the second eightbyte (INTEGER), it is not padding.
+		opaque8 := &types.TypeDescriptor{Kind: types.StructType, Size: 8, Alignment: 8}
+		td := &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16,
+			Members: []*types.TypeDescriptor{types.DoubleTypeDescriptor, opaque8}}
+		sse, n, memory := sysvClasses(td)
+		if memory || n != 2 || !sse[0] || sse[1] {
+			t.Errorf("nested opaque second eightbyte: sysvClasses = n %d sse %v memory %v, want n 2 sse true false", n, sse, memory)
+		}
+		if c := classifyArgumentAMD64(td, types.DefaultCall); c.GPRCount != 1 || c.SSECount != 1 {
+			t.Errorf("nested opaque second eightbyte: classifyArgumentAMD64 = %+v, want one GP and one SSE", c)
+		}
+		if got := classifyReturnAMD64(td, types.DefaultCall); got != types.ReturnStXmm0Rax {
+			t.Errorf("nested opaque second eightbyte: classifyReturnAMD64 = %d, want ReturnStXmm0Rax", got)
+		}
+		var a SysVAllocator
+		a.place(td)
+		pInt := a.place(types.SInt64TypeDescriptor)
+		pDouble := a.place(types.DoubleTypeDescriptor)
+		if pInt.onStack || pInt.reg[0] != 1 || pDouble.onStack || pDouble.reg[0] != 1 {
+			t.Errorf("nested opaque second eightbyte: following args = int %+v double %+v, want GPR1 and XMM1", pInt, pDouble)
+		}
+	})
 }
