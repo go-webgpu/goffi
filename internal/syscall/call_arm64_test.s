@@ -16,6 +16,7 @@ DATA ·probeStackWordsRaw(SB)/8, $·probeStackWordsBody(SB)
 TEXT ·probeStackWordsBody(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD RSP, R2
 	MOVD R2, 0(R0)      // SP at entry
+	CBZ  R1, probe_done
 	MOVD 0(RSP), R3
 	MOVD R3, 8(R0)      // first word
 	LSR  $1, R1, R4
@@ -28,4 +29,5 @@ TEXT ·probeStackWordsBody(SB), NOSPLIT|NOFRAME, $0-0
 	ADD  R10, RSP, R11
 	MOVD 0(R11), R12
 	MOVD R12, 24(R0)    // last word
+probe_done:
 	RET
