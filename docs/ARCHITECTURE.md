@@ -127,7 +127,7 @@ TEXT syscallN(SB), NOSPLIT|NOFRAME, $0
 | **Int Return** | RAX | RAX | X0 |
 | **Float Return** | XMM0 | XMM0 | D0 |
 | **Struct ≤8B** | RAX (XMM0 if all members are float/double); hidden sret pointer if a member is unaligned | RAX if 1, 2, 4 or 8 bytes, else hidden sret pointer | X0 (S0/D0 for a single float/double) |
-| **Struct 9-16B** | RAX + RDX (per eightbyte class); hidden sret pointer if a member is unaligned | Hidden sret pointer | X0 + X1 |
+| **Struct 9-16B** | RAX + RDX, or another register pair by eightbyte class (RAX/XMM0, XMM0/RAX, XMM0/XMM1); one register (RAX or XMM0) when the second eightbyte is padding; hidden sret pointer if a member is unaligned | Hidden sret pointer | X0 + X1 |
 | **Struct >16B** | Hidden sret pointer | Hidden sret pointer | Hidden sret pointer |
 | **HFA** | N/A | N/A | S0-S3 / D0-D3 (up to 4 float or double members) |
 
@@ -142,11 +142,11 @@ ABI rules for passing structs as arguments depend on size and platform:
 Per §3.2.3, each struct is classified by its eightbytes (8-byte chunks):
 
 - **≤ 8 bytes**: single eightbyte. If all fields in it are float/double → SSE (XMM register). Otherwise → INTEGER (GP register). INTEGER wins over SSE within the same eightbyte (merge rule). Fields of nested structs are classified by their offsets, at any depth.
-- **9-16 bytes**: two eightbytes, each classified independently with the same rule. An eightbyte with no member has class NO_CLASS and takes no register: in `struct __attribute__((aligned(16))) { double d; }` the second eightbyte is only padding, so the struct is passed and returned in XMM0 alone (one GP register for an integer member), and the next argument takes the register after it. A descriptor with a size but no members is classified by size alone (two eightbytes).
+- **9-16 bytes**: two eightbytes, each classified independently with the same rule. An eightbyte with no member has class NO_CLASS and takes no register: in `struct __attribute__((aligned(16))) { double d; }` the second eightbyte is only padding, so the struct is passed and returned in XMM0 alone (one GP register for an integer member), and the next argument takes the register after it. A top-level descriptor with a size but no members has no layout to inspect and is classified by size alone (two eightbytes); a nested struct with a size but no members occupies the eightbytes it covers as INTEGER, so it is never taken for padding.
 - **\> 16 bytes**: MEMORY class. Caller copies struct bytes onto the stack in 8-byte words.
 - **A member off its natural alignment** (a packed struct, at any nesting depth, whatever the struct's size): MEMORY class too — passed on the stack and returned through a hidden pointer. The kind decides the alignment a member is checked against (1, 2, 4 or 8; a nested struct takes its largest member's), so an array written as one scalar member of the array's size stays aligned. A struct's own `Alignment`, when smaller than a member's, caps that member's alignment only if the layout does not otherwise fit the declared `Size`, as `#pragma pack(n)` does; a normal struct whose `Alignment` is merely set too low keeps its natural layout. A descriptor with a size but no members cannot be checked and is classified by size alone.
 
-`internal/arch/amd64/layout_sysv.go` assigns every argument its registers or stack words, as libffi does (`ffi_prep_cif_machdep` and `ffi_call_int` in `src/x86/ffi64.c`): an argument goes in registers only if every one of its eightbytes gets a register of its class; otherwise the whole argument goes on the stack and the registers left stay free for later arguments. `PrepareCallInterface`, the call (`call_unix.go`) and the callback decoder (`ffi/callback.go`) use the same allocator. The stack area is sized from the arguments, up to 64 KiB (`amd64.MaxStackBytes`); a call that needs more returns `ErrTooManyArguments` at prepare time, or an error at call time for a hand-built `CallInterface`. Eightbyte classification: `classifyEightbyte` in `classification.go`; the argument, return and layout paths classify a struct of at most 16 bytes in one walk (`sysvClassifySmall`).
+`internal/arch/amd64/layout_sysv.go` assigns every argument its registers or stack words, as libffi does (`ffi_prep_cif_machdep` and `ffi_call_int` in `src/x86/ffi64.c`): an argument goes in registers only if every one of its eightbytes gets a register of its class; otherwise the whole argument goes on the stack and the registers left stay free for later arguments. `PrepareCallInterface`, the call (`call_unix.go`) and the callback decoder (`ffi/callback.go`) use the same allocator. The stack area is sized from the arguments, up to 64 KiB (`amd64.MaxStackBytes`); a call that needs more returns `ErrTooManyArguments` at prepare time, or an error at call time for a hand-built `CallInterface`. Eightbyte classification: `classifyEightbyte` in `classification.go`; the argument, return and layout paths classify a struct of at most 16 bytes in one walk (`sysvClassifySmall`). The callback decoder classifies Go struct arguments with its own size-based helper (`callbackStructClasses` in `ffi/callback.go`) and does not reduce a padding-only second eightbyte yet.
 
 ### Win64 (Windows AMD64)
 
@@ -199,7 +199,7 @@ Classification uses `reflect.Type` (not `types.TypeDescriptor`) since callback s
 ABI rules for returning structs depend on size:
 
 - **≤ 8 bytes**: returned in RAX (INTEGER) or XMM0 (SSE, System V only) on AMD64, X0 or S0/D0 on ARM64; written to the caller's buffer with the struct's exact size. On Win64 only 1, 2, 4 and 8 bytes come back in RAX — every other size uses a hidden result pointer passed in RCX
-- **9-16 bytes** (AMD64): two eightbytes, each returned in GP or XMM per classification. Four modes:
+- **9-16 bytes** (AMD64): up to two eightbytes, each returned in GP or XMM per classification. When the second eightbyte is padding only (NO_CLASS, as in `struct __attribute__((aligned(16))) { double d; }`), the struct comes back in one register like a ≤ 8-byte struct: XMM0 when the first eightbyte is SSE, RAX when it is INTEGER (`ReturnInXMM64` / `ReturnInt64`). The first eightbyte is copied from that register into the caller's buffer (8 bytes, or the struct's size when it is ≤ 8); the padding eightbyte is left as it was. Otherwise two registers, in four modes:
 
 | Struct layout | Eightbyte 0 | Eightbyte 1 | Registers | Flag |
 |---|---|---|---|---|
@@ -216,14 +216,15 @@ Implementation in `internal/arch/amd64/implementation.go`:
 ```go
 case types.StructType:
     size := cif.ReturnType.Size
-    if size <= 8 {
+    if size <= 8 || cif.Flags == types.ReturnInXMM64 || cif.Flags == types.ReturnInt64 {
         // One eightbyte: XMM0 when it is SSE class, RAX otherwise.
-        // rvalue is the caller's struct: write exactly its size.
+        // rvalue is the caller's struct: write min(size, 8) bytes.
         word := retVal
         if cif.Flags == types.ReturnInXMM64 {
             word = *(*uint64)(unsafe.Pointer(&fret))
         }
-        copy(unsafe.Slice((*byte)(rvalue), size), (*[8]byte)(unsafe.Pointer(&word))[:size])
+        n := min(size, 8)
+        copy(unsafe.Slice((*byte)(rvalue), n), (*[8]byte)(unsafe.Pointer(&word))[:n])
         break
     }
     // 9-16B: reconstruct from the register pair selected by cif.Flags
