@@ -61,12 +61,21 @@ func (i *Implementation) Execute(
 	stackMem := unsafe.Slice((*byte)(unsafe.Pointer(&small[0])), len(small)*8)
 	gprMem := unsafe.Slice((*byte)(unsafe.Pointer(&gpr[0])), len(gpr)*8)
 
-	placer := newArgPlacer(cif, runtime.GOOS)
+	// Check every argument's size before laying out any of them: sizing the
+	// stack from a later argument whose size is near the top of uintptr would
+	// wrap the sum, while values are placed as the arguments are laid out.
 	for idx, t := range cif.ArgTypes {
+		if t == nil {
+			return 0, fmt.Errorf("goffi: argument %d has no type", idx)
+		}
 		if t.Size > maxArgBytes {
 			return 0, fmt.Errorf("goffi: a %d-byte argument exceeds the %d bytes the arm64 call path supports",
 				t.Size, uintptr(maxArgBytes))
 		}
+	}
+
+	placer := newArgPlacer(cif, runtime.GOOS)
+	for idx, t := range cif.ArgTypes {
 		loc, err := placer.next(idx)
 		if err != nil {
 			return 0, err
