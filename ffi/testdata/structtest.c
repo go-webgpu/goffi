@@ -501,3 +501,100 @@ void call_then_store(void (*cb)(void), int64_t *out, int64_t v) {
 // ffi.LoadLibrary opens this library RTLD_GLOBAL. The test stores a goffi
 // callback here before loading them.
 void (*goffi_ctor_hook)(void);
+
+// More arguments than the on-stack placement array of the System V amd64
+// call path keeps (16). Eight doubles take XMM0-XMM7 and the rest the stack.
+double stack_f64x17(double a0, double a1, double a2, double a3, double a4, double a5,
+                    double a6, double a7, double a8, double a9, double a10, double a11,
+                    double a12, double a13, double a14, double a15, double a16) {
+    return a0 + 2 * a1 + 3 * a2 + 4 * a3 + 5 * a4 + 6 * a5 + 7 * a6 + 8 * a7 +
+           9 * a8 + 10 * a9 + 11 * a10 + 12 * a11 + 13 * a12 + 14 * a13 + 15 * a14 +
+           16 * a15 + 17 * a16;
+}
+double stack_s16_f64x16(struct pair_i64 s, double a0, double a1, double a2, double a3,
+                        double a4, double a5, double a6, double a7, double a8, double a9,
+                        double a10, double a11, double a12, double a13, double a14, double a15) {
+    return (double)s.a + 2.0 * (double)s.b + 3.0 * a0 + 4.0 * a1 + 5.0 * a2 + 6.0 * a3 +
+           7.0 * a4 + 8.0 * a5 + 9.0 * a6 + 10.0 * a7 + 11.0 * a8 + 12.0 * a9 + 13.0 * a10 +
+           14.0 * a11 + 15.0 * a12 + 16.0 * a13 + 17.0 * a14 + 18.0 * a15;
+}
+// Seventeen arguments and a 24-byte result returned through a hidden pointer:
+// the sret argument takes RDI before the arguments are placed.
+struct triple_i64 stack17_ret_s24(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                  int64_t a4, int64_t a5, int64_t a6, int64_t a7,
+                                  int64_t a8, int64_t a9, int64_t a10, int64_t a11,
+                                  int64_t a12, int64_t a13, int64_t a14, int64_t a15,
+                                  int64_t a16) {
+    struct triple_i64 s = {a0 + a16, a1 + 2 * a16, a2 + 3 * a16};
+    return s;
+}
+
+// Consumer by-value shapes from webgpu.h, matching the descriptors wgpu's
+// loader declares: natural structs of pointers and 32/64-bit integers, with no
+// packed or unaligned member. They pin the System V amd64 classification:
+// 16-byte pairs in registers, 40/64/96-byte structs in memory (passed on the
+// stack, returned through a hidden pointer) as gcc compiles them.
+struct wg_sv { void *data; uint64_t length; };
+struct wg_features { uint64_t count; void *features; };
+struct wg_cbinfo { void *next; uint32_t mode; void *callback; void *userdata1; void *userdata2; };
+struct wg_surface_caps {
+    void *next;
+    uint64_t usages;
+    uint64_t count1; void *arr1;
+    uint64_t count2; void *arr2;
+    uint64_t count3; void *arr3;
+};
+struct wg_adapter_info {
+    void *next;
+    struct wg_sv vendor, architecture, device, description;
+    uint32_t backend, adapter_type, vendor_id, device_id, subgroup_min, subgroup_max;
+};
+static uint64_t wg_sv_val(struct wg_sv s) { return (uint64_t)(uintptr_t)s.data + 3 * s.length; }
+uint64_t wg_take_sv(struct wg_sv s) { return wg_sv_val(s); }
+struct wg_sv wg_ret_sv(uint64_t data, uint64_t length) {
+    struct wg_sv s = {(void *)(uintptr_t)data, length};
+    return s;
+}
+uint64_t wg_take_features(struct wg_features s) { return 5 * s.count + (uint64_t)(uintptr_t)s.features; }
+struct wg_features wg_ret_features(uint64_t count, uint64_t features) {
+    struct wg_features s = {count, (void *)(uintptr_t)features};
+    return s;
+}
+uint64_t wg_take_cbinfo(struct wg_cbinfo s) {
+    return (uint64_t)(uintptr_t)s.next + 3 * (uint64_t)s.mode + 5 * (uint64_t)(uintptr_t)s.callback +
+           7 * (uint64_t)(uintptr_t)s.userdata1 + 11 * (uint64_t)(uintptr_t)s.userdata2;
+}
+struct wg_cbinfo wg_ret_cbinfo(uint64_t next, uint64_t mode, uint64_t callback,
+                               uint64_t userdata1, uint64_t userdata2) {
+    struct wg_cbinfo s = {(void *)(uintptr_t)next, (uint32_t)mode, (void *)(uintptr_t)callback,
+                          (void *)(uintptr_t)userdata1, (void *)(uintptr_t)userdata2};
+    return s;
+}
+uint64_t wg_take_surface_caps(struct wg_surface_caps s) {
+    return (uint64_t)(uintptr_t)s.next + 2 * s.usages + 3 * s.count1 + 4 * (uint64_t)(uintptr_t)s.arr1 +
+           5 * s.count2 + 6 * (uint64_t)(uintptr_t)s.arr2 + 7 * s.count3 + 8 * (uint64_t)(uintptr_t)s.arr3;
+}
+struct wg_surface_caps wg_ret_surface_caps(uint64_t seed) {
+    struct wg_surface_caps s = {(void *)(uintptr_t)(seed + 1), seed + 2, seed + 3,
+                                (void *)(uintptr_t)(seed + 4), seed + 5, (void *)(uintptr_t)(seed + 6),
+                                seed + 7, (void *)(uintptr_t)(seed + 8)};
+    return s;
+}
+uint64_t wg_take_adapter_info(struct wg_adapter_info s) {
+    return (uint64_t)(uintptr_t)s.next + 2 * wg_sv_val(s.vendor) + 4 * wg_sv_val(s.architecture) +
+           6 * wg_sv_val(s.device) + 8 * wg_sv_val(s.description) + 10 * (uint64_t)s.backend +
+           11 * (uint64_t)s.adapter_type + 12 * (uint64_t)s.vendor_id + 13 * (uint64_t)s.device_id +
+           14 * (uint64_t)s.subgroup_min + 15 * (uint64_t)s.subgroup_max;
+}
+struct wg_adapter_info wg_ret_adapter_info(uint64_t seed) {
+    struct wg_adapter_info s = {
+        (void *)(uintptr_t)(seed + 1),
+        {(void *)(uintptr_t)(seed + 2), seed + 3},
+        {(void *)(uintptr_t)(seed + 4), seed + 5},
+        {(void *)(uintptr_t)(seed + 6), seed + 7},
+        {(void *)(uintptr_t)(seed + 8), seed + 9},
+        (uint32_t)(seed + 10), (uint32_t)(seed + 11), (uint32_t)(seed + 12),
+        (uint32_t)(seed + 13), (uint32_t)(seed + 14), (uint32_t)(seed + 15),
+    };
+    return s;
+}
