@@ -919,7 +919,7 @@ func TestFloat32ArgEncoding(t *testing.T) {
 func TestOverflowDetection(t *testing.T) {
 	// Build a CIF with 16384 pointer arguments — beyond every platform's capacity.
 	// System V AMD64: 6 GP regs + stack words up to amd64.MaxStackBytes (8192 words).
-	// ARM64: 8 GP regs + 7 stack slots = 15 max GP args.
+	// ARM64: 8 GP regs + stack words up to 64 KiB (8192 words).
 	// Windows: 4 register slots + 9 stack slots.
 	const tooMany = 1 << 14
 
