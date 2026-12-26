@@ -23,6 +23,7 @@ func TestPaddingEightbyte_E2E(t *testing.T) {
 		return &types.TypeDescriptor{Kind: types.StructType, Size: 16, Alignment: 16, Members: []*types.TypeDescriptor{m}}
 	}
 	padD, padU16 := aligned16(types.DoubleTypeDescriptor), aligned16(types.UInt16TypeDescriptor)
+	padF := aligned16(&types.TypeDescriptor{Kind: types.FloatType, Size: 8}) // float v[2]
 	sym := func(name string) unsafe.Pointer {
 		t.Helper()
 		fn, err := GetSymbol(structTestLib, name)
@@ -77,5 +78,29 @@ func TestPaddingEightbyte_E2E(t *testing.T) {
 	call("pad_ret_u16", padU16, unsafe.Pointer(&out[0]), []*types.TypeDescriptor{types.UInt16TypeDescriptor}, unsafe.Pointer(&u))
 	if got := binary.LittleEndian.Uint16(out[:2]); got != 0x1234 || !bytes.Equal(out[8:], untouched) {
 		t.Errorf("pad_ret_u16(0x1234) = %x, want 0x1234 then untouched padding", out)
+	}
+
+	// A float[2] member starts in the first eightbyte and takes one SSE
+	// register, as XMM0 alone, also leaving the second eightbyte padding.
+	fs := [16]byte{}
+	binary.LittleEndian.PutUint32(fs[:4], math.Float32bits(1.5))
+	binary.LittleEndian.PutUint32(fs[4:8], math.Float32bits(2.5))
+	var f float32
+	call("pad_take_f", types.FloatTypeDescriptor, unsafe.Pointer(&f),
+		[]*types.TypeDescriptor{padF, types.SInt64TypeDescriptor, types.DoubleTypeDescriptor},
+		unsafe.Pointer(&fs[0]), unsafe.Pointer(&x), unsafe.Pointer(&y))
+	if f != 326.5 {
+		t.Errorf("pad_take_f({1.5, 2.5}, 2, 3) = %v, want 326.5", f)
+	}
+
+	out = [16]byte(bytes.Repeat([]byte{0xEE}, 16))
+	fa, fb := float32(1.25), float32(3.5)
+	call("pad_ret_f", padF, unsafe.Pointer(&out[0]),
+		[]*types.TypeDescriptor{types.FloatTypeDescriptor, types.FloatTypeDescriptor},
+		unsafe.Pointer(&fa), unsafe.Pointer(&fb))
+	gotA := math.Float32frombits(binary.LittleEndian.Uint32(out[:4]))
+	gotB := math.Float32frombits(binary.LittleEndian.Uint32(out[4:8]))
+	if gotA != fa || gotB != fb || !bytes.Equal(out[8:], untouched) {
+		t.Errorf("pad_ret_f(1.25, 3.5) = %v, %v, padding %x; want %v, %v and untouched padding", gotA, gotB, out[8:], fa, fb)
 	}
 }

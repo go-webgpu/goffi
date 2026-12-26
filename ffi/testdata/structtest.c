@@ -603,7 +603,10 @@ struct wg_adapter_info wg_ret_adapter_info(uint64_t seed) {
 // returns them in one register, XMM0 for the double and RAX for the uint16_t.
 struct __attribute__((aligned(16))) pad_d { double d; };
 struct __attribute__((aligned(16))) pad_u16 { uint16_t v; };
+struct __attribute__((aligned(16))) pad_f { float v[2]; };
 double pad_take_d(struct pad_d s, int64_t x, double y) { return s.d + 10 * (double)x + 100 * y; }
 int64_t pad_take_u16(struct pad_u16 s, int64_t x, double y) { return s.v + 100000 * x + (int64_t)(10 * y); }
+float pad_take_f(struct pad_f s, int64_t x, double y) { return s.v[0] + 2 * s.v[1] + 10 * (float)x + 100 * (float)y; }
 struct pad_d pad_ret_d(double d) { struct pad_d s = {d}; return s; }
 struct pad_u16 pad_ret_u16(uint16_t v) { struct pad_u16 s = {v}; return s; }
+struct pad_f pad_ret_f(float a, float b) { struct pad_f s = {{a, b}}; return s; }
