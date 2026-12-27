@@ -151,3 +151,41 @@ func CallNFloatErrno(fn uintptr, gpr [6]uintptr, sse [8]float64, stack []uintptr
 	cerrno = args.errno
 	return
 }
+
+// Block is the trampoline's argument block, for a caller that places the
+// arguments in it directly rather than through CallNFloatErrno.
+type Block = syscallArgs
+
+// GetBlock takes a block with room for n stack words from the pool.
+func GetBlock(n int) *Block {
+	a := syscallArgsPool.Get().(*syscallArgs)
+	if cap(a.words) < n {
+		a.words = make([]uintptr, n)
+	}
+	a.words = a.words[:n]
+	return a
+}
+
+// PutBlock returns a block to the pool.
+func PutBlock(a *Block) { syscallArgsPool.Put(a) }
+
+// GPR is the block's integer argument registers, RDI to R9.
+func (a *Block) GPR() *[6]uintptr { return (*[6]uintptr)(unsafe.Pointer(&a.a1)) }
+
+// SSE is the block's vector argument registers, XMM0 to XMM7, as bits.
+func (a *Block) SSE() *[8]uintptr { return (*[8]uintptr)(unsafe.Pointer(&a.f1)) }
+
+// Stack is the block's stack words.
+func (a *Block) Stack() []uintptr { return a.words }
+
+// Call calls fn with the block's arguments and returns RAX, RDX, the bits of
+// XMM0 and XMM1, and errno as errnoFn reads it.
+func (a *Block) Call(fn, errnoFn uintptr) (r1, r2, f1, f2, cerrno uintptr) {
+	a.fn, a.errnoFn = fn, errnoFn
+	a.nstack, a.stack = uintptr(len(a.words)), 0
+	if len(a.words) > 0 {
+		a.stack = uintptr(unsafe.Pointer(unsafe.SliceData(a.words)))
+	}
+	runtime_cgocall(syscallNABI0, unsafe.Pointer(a))
+	return a.r1, a.r2, a.f1, a.f2, a.errno
+}
